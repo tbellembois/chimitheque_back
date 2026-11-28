@@ -145,10 +145,14 @@ fn delete_product(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
 }
 
 /// The storage, in the entity of its store location. An unknown storage is in
-/// no entity: the admin only.
+/// no entity: the admin only. A storage of a restricted product, for any
+/// action (borrowing included), needs to read the restricted products too.
 fn storage(ctx: &Ctx, action: Action, id: u64) -> Result<bool, AppError> {
     match db(chimitheque_db::storage::storage_entity_id(ctx.db, id))? {
-        Some(entity_id) => storages(ctx, action, Some(entity_id)),
+        Some(entity_id) => Ok(storages(ctx, action, Some(entity_id))?
+            && (!db(chimitheque_db::storage::storage_product_is_restricted(
+                ctx.db, id,
+            ))? || reads_restricted_products(ctx)?)),
         None => is_admin(ctx, ctx.person_id),
     }
 }
@@ -532,6 +536,53 @@ pub(crate) fn refuse_unless_manages_store_location_entity(
 ) -> Result<(), AppError> {
     let entity_id = known_store_location_entity(db_connection, store_location_id)?;
     refuse_unless_manages_entity(db_connection, person_id, entity_id)
+}
+
+/// Refuses to store a restricted product unless the person can read the
+/// restricted products: an admin, a manager, or a person with `r` on the
+/// `rproducts` (writing the storages is checked by
+/// [`refuse_unless_can_write_storages_in`]).
+///
+/// # Errors
+///
+/// Returns `AppError::InputValidation` on a refusal, or `AppError::Database`.
+pub(crate) fn refuse_unless_can_store_product(
+    db_connection: &Connection,
+    person_id: u64,
+    product_id: u64,
+) -> Result<(), AppError> {
+    if db(chimitheque_db::product::product_is_restricted(
+        db_connection,
+        product_id,
+    ))? && !db(
+        chimitheque_db::permission::person_can_read_restricted_products(db_connection, person_id),
+    )? {
+        return Err(AppError::InputValidation(
+            "you can not store the restricted products".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses a store location that can not store storages.
+///
+/// # Errors
+///
+/// Returns `AppError::InputValidation` on a refusal, or `AppError::Database`.
+pub(crate) fn refuse_unless_store_location_can_store(
+    db_connection: &Connection,
+    store_location_id: u64,
+) -> Result<(), AppError> {
+    if db(chimitheque_db::storelocation::store_location_can_store(
+        db_connection,
+        store_location_id,
+    ))? {
+        Ok(())
+    } else {
+        Err(AppError::InputValidation(format!(
+            "store location {store_location_id} can not store"
+        )))
+    }
 }
 
 /// Refuses to write a restricted product, or to restrict a product, unless the
@@ -919,15 +970,17 @@ mod tests {
     /// - 7 member of Chemistry and Biology: reads their storages
     /// - 8 member of Chemistry: writes the products
     /// - 9 member of Physics (3), with no permission
+    /// - 10 member of Chemistry: writes its storages, reads the restricted
+    ///   products
     ///
     /// Entities: 1 Chemistry, 2 Biology, 3 Physics, 4 Geology (a store
     /// location, no member), 5 Astronomy (empty).
     ///
-    /// Store locations: 1 Room (Chemistry) > 2 Shelf (Chemistry), 3 Freezer
-    /// (Biology), 4 Cave (Geology), 5 Empty (Chemistry).
+    /// Store locations: 1 Room (Chemistry, can not store) > 2 Shelf
+    /// (Chemistry), 3 Freezer (Biology), 4 Cave (Geology), 5 Empty (Chemistry).
     ///
     /// Products: 1 with storage 10 on the Shelf, 2 without storage, 3
-    /// restricted, without storage.
+    /// restricted, without storage, 4 restricted, with storage 11 on the Shelf.
     fn authorize_fixture() -> Connection {
         unsafe {
             std::env::set_var("SQLITE_EXTENSION_DIR", "src/extensions");
@@ -941,28 +994,30 @@ mod tests {
                    (3, 'chemistry.user@example.com'), (4, 'biology.manager@example.com'),
                    (5, 'biology.user@example.com'), (6, 'new.user@example.com'),
                    (7, 'all.reader@example.com'), (8, 'product.editor@example.com'),
-                   (9, 'physics.user@example.com');
+                   (9, 'physics.user@example.com'), (10, 'chemistry.restricted@example.com');
                  INSERT OR IGNORE INTO admin (admin_person_id) VALUES (1);
                  INSERT INTO entity (entity_id, entity_name) VALUES
                    (1, 'Chemistry'), (2, 'Biology'), (3, 'Physics'), (4, 'Geology'), (5, 'Astronomy');
                  INSERT INTO personentities (personentities_person_id, personentities_entity_id)
-                   VALUES (2, 1), (3, 1), (4, 2), (5, 2), (7, 1), (7, 2), (8, 1), (9, 3);
+                   VALUES (2, 1), (3, 1), (4, 2), (5, 2), (7, 1), (7, 2), (8, 1), (9, 3), (10, 1);
                  INSERT INTO entitypeople (entitypeople_entity_id, entitypeople_person_id)
                    VALUES (1, 2), (2, 4);
                  INSERT INTO permission (person, permission_name, permission_item, permission_entity) VALUES
                    (3, 'w', 'storages', 1),
                    (5, 'r', 'storages', 2), (5, 'r', 'rproducts', NULL),
                    (7, 'r', 'storages', 1), (7, 'r', 'storages', 2),
-                   (8, 'w', 'products', NULL);
-                 INSERT INTO store_location (store_location_id, store_location_name, entity, store_location)
-                   VALUES (1, 'Room', 1, NULL), (2, 'Shelf', 1, 1), (3, 'Freezer', 2, NULL),
-                          (4, 'Cave', 4, NULL), (5, 'Empty', 1, NULL);
-                 INSERT INTO name (name_id, name_label) VALUES (1, 'WATER'), (2, 'ETHANOL'), (3, 'ACETONE');
+                   (8, 'w', 'products', NULL),
+                   (10, 'w', 'storages', 1), (10, 'r', 'rproducts', NULL);
+                 INSERT INTO store_location (store_location_id, store_location_name, entity, store_location, store_location_can_store)
+                   VALUES (1, 'Room', 1, NULL, 0), (2, 'Shelf', 1, 1, 1), (3, 'Freezer', 2, NULL, 1),
+                          (4, 'Cave', 4, NULL, 1), (5, 'Empty', 1, NULL, 1);
+                 INSERT INTO name (name_id, name_label) VALUES (1, 'WATER'), (2, 'ETHANOL'), (3, 'ACETONE'), (4, 'ETHER');
                  INSERT INTO product (product_id, product_type, product_restricted, name, person)
-                   VALUES (1, 'chem', 0, 1, 1), (2, 'chem', 0, 2, 1), (3, 'chem', 1, 3, 1);
+                   VALUES (1, 'chem', 0, 1, 1), (2, 'chem', 0, 2, 1), (3, 'chem', 1, 3, 1), (4, 'chem', 1, 4, 1);
                  INSERT INTO storage (storage_id, storage_creation_date, storage_modification_date,
                                       storage_entry_date, storage_quantity, person, product, store_location)
-                   VALUES (10, 1705276800, 1705276800, 1705276800, 1, 3, 1, 2);",
+                   VALUES (10, 1705276800, 1705276800, 1705276800, 1, 3, 1, 2),
+                          (11, 1705276800, 1705276800, 1705276800, 1, 10, 4, 2);",
             )
             .unwrap();
         db_connection
@@ -1009,6 +1064,34 @@ mod tests {
             assert!(
                 refuse_unless_can_write_product(&db, person_id, &product(Some(3), true)).is_ok(),
                 "{person_id}"
+            );
+        }
+
+        // Storing a restricted product (4): by the people who can read it.
+        for (person_id, product_id, allowed) in [
+            (3, 4, false),
+            (7, 4, false),
+            (10, 4, true),
+            (2, 4, true),
+            (1, 4, true),
+            (3, 1, true),
+        ] {
+            assert_eq!(
+                refuse_unless_can_store_product(&db, person_id, product_id).is_ok(),
+                allowed,
+                "{person_id} {product_id}"
+            );
+        }
+
+        // A store location that can store: the Shelf (2), not the Room (1).
+        assert!(refuse_unless_store_location_can_store(&db, 2).is_ok());
+        for store_location_id in [1, 99] {
+            assert!(
+                matches!(
+                    refuse_unless_store_location_can_store(&db, store_location_id),
+                    Err(AppError::InputValidation(_))
+                ),
+                "{store_location_id}"
             );
         }
     }
@@ -1076,6 +1159,19 @@ mod tests {
             (3, "storages", read, Number(999), false),
             (7, "storages", read, Number(999), false),
             (1, "storages", read, Number(999), true),
+            // A storage of a restricted product (11): also reading the
+            // restricted products, for any action, borrowing included.
+            (3, "storages", read, Number(11), false),
+            (3, "storages", Update, Number(11), false),
+            (3, "storages", Delete, Number(11), false),
+            (3, "borrows", read, Number(11), false),
+            (7, "storages", read, Number(11), false),
+            (10, "storages", read, Number(11), true),
+            (10, "storages", Update, Number(11), true),
+            (10, "storages", Delete, Number(11), true),
+            (10, "borrows", read, Number(11), true),
+            (2, "storages", Delete, Number(11), true),
+            (4, "storages", read, Number(11), false),
             // An id is required, and must be a number.
             (1, "storages", Update, NoId, false),
             (1, "storages", read, Text, false),
