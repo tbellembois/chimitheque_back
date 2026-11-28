@@ -1046,8 +1046,9 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{execute_batch, send, test_state};
+    use crate::test_utils::{execute_batch, send, test_state, test_state_with_fixture};
     use axum::http::{Method, StatusCode};
+    use chimitheque_db::test_utils::profiles::*;
     use serde_json::json;
 
     #[tokio::test]
@@ -1086,6 +1087,51 @@ mod tests {
                 .0,
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[tokio::test]
+    async fn test_storages_per_profile() {
+        let state = test_state_with_fixture("test_storages_per_profile");
+        let app = api_routes(&state).with_state(state);
+
+        // The current storages of the entities the person reads the storages
+        // of, as in chimitheque_db; storage 5 holds the restricted Acetone.
+        for (person_id, expected) in [
+            (ADMIN, Some(vec![1, 2, 3, 5, 6, 7])),
+            (CHEMISTRY_USER, Some(vec![1, 2, 3])),
+            (BIOLOGY_USER, Some(vec![6, 7])),
+            (CHEMISTRY_BIOLOGY_READER, Some(vec![1, 2, 3, 6, 7])),
+            // A manager of Physics, which has no storage, member of Biology:
+            // allowed, but not the Biology storages.
+            (PHYSICS_MANAGER, Some(vec![])),
+            // No storages permission: refused.
+            (PRODUCT_EDITOR, None),
+            (NEW_USER, None),
+        ] {
+            let (status, body) = send(
+                &app,
+                Some(&person_id.to_string()),
+                Method::GET,
+                "/storages",
+                None,
+            )
+            .await;
+            match expected {
+                Some(expected) => {
+                    assert_eq!(status, StatusCode::OK, "{person_id}");
+                    let mut ids: Vec<u64> = body[0]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|storage| storage["storage_id"].as_u64().unwrap())
+                        .collect();
+                    ids.sort_unstable();
+                    assert_eq!(ids, expected, "{person_id}");
+                    assert_eq!(body[1], json!(expected.len()), "{person_id}");
+                }
+                None => assert_eq!(status, StatusCode::FORBIDDEN, "{person_id}"),
+            }
+        }
     }
 
     #[tokio::test]

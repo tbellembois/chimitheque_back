@@ -58,6 +58,15 @@ pub(crate) fn test_state(name: &str) -> AppState {
     }
 }
 
+/// Returns [`test_state`] with the test fixture of `chimitheque_db`: its
+/// entities, people, store locations, products and storages, used with the
+/// profiles of `chimitheque_db::test_utils::profiles`.
+pub(crate) fn test_state_with_fixture(name: &str) -> AppState {
+    let state = test_state(name);
+    chimitheque_db::test_utils::load_test_fixture(&state.db_connection_pool.get().unwrap());
+    state
+}
+
 /// Runs the SQL statements on the database of the state, e.g. to add people.
 pub(crate) fn execute_batch(state: &AppState, sql: &str) {
     state
