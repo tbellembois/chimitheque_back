@@ -5,7 +5,7 @@
 //! - The other functions check the request body, in the handlers.
 
 use chimitheque_types::{
-    permission::{Permission, PermissionItem, PermissionName},
+    permission::{Permission, PermissionItem, PermissionName, ProtectedItem},
     person::Person,
     product::Product,
 };
@@ -74,8 +74,9 @@ pub(crate) struct Ctx<'a> {
     pub person_id: u64,
 }
 
-/// Returns whether the person may perform the `action` on the `item` (the
-/// first segment of the request path, e.g. `storages`), with the path `id`.
+/// Returns whether the person may perform the `action` on the protected `item`
+/// (the first segment of the request path, e.g. `storages`), with the path
+/// `id`.
 ///
 /// One line per rule: anything not listed is refused. A rule matching any id
 /// (`_`) does not use it. The rights come from the roles (admin, manager,
@@ -87,43 +88,44 @@ pub(crate) struct Ctx<'a> {
 // Kept as a table, one line per rule, even when two rules are the same.
 #[rustfmt::skip]
 #[allow(clippy::match_same_arms)]
-pub(crate) fn authorize(ctx: &Ctx, item: &str, action: Action, id: PathId) -> Result<bool, AppError> {
+pub(crate) fn authorize(ctx: &Ctx, item: ProtectedItem, action: Action, id: PathId) -> Result<bool, AppError> {
     use Action::{Create, Delete, Read, Update};
     use PathId::{NoId, Number};
+    use ProtectedItem::{Bookmarks, Borrows, Entities, People, Products, Stocks, StoreLocations, Storages};
 
     match (item, action, id) {
-        // item                    action           id
-        ("products",              Create,          _)          => writes_products(ctx),
-        ("products",              Read,            _)          => reads_products(ctx),
-        ("products",              Update,          Number(id)) => update_product(ctx, id),
-        ("products",              Delete,          Number(id)) => delete_product(ctx, id),
+        // item                action           id
+        (Products,             Create,          _)          => writes_products(ctx),
+        (Products,             Read,            _)          => reads_products(ctx),
+        (Products,             Update,          Number(id)) => update_product(ctx, id),
+        (Products,             Delete,          Number(id)) => delete_product(ctx, id),
 
-        ("storages",              Create,          _)          => storages(ctx, Create, None),
-        ("storages",              Read,            NoId)       => storages(ctx, Read, None),
-        ("storages" | "borrows",  Read,            Number(id)) => storage(ctx, Read, id),
-        ("storages",              Update | Delete, Number(id)) => storage(ctx, action, id),
+        (Storages,             Create,          _)          => storages(ctx, Create, None),
+        (Storages,             Read,            NoId)       => storages(ctx, Read, None),
+        (Storages | Borrows,   Read,            Number(id)) => storage(ctx, Read, id),
+        (Storages,             Update | Delete, Number(id)) => storage(ctx, action, id),
 
-        ("store_locations",       Create,          _)          => manages(ctx, None),
-        ("store_locations",       Read,            NoId)       => storages(ctx, Read, None),
-        ("store_locations",       Read,            Number(id)) => read_store_location(ctx, id),
-        ("store_locations",       Update,          Number(id)) => update_store_location(ctx, id),
-        ("store_locations",       Delete,          Number(id)) => delete_store_location(ctx, id),
+        (StoreLocations,       Create,          _)          => manages(ctx, None),
+        (StoreLocations,       Read,            NoId)       => storages(ctx, Read, None),
+        (StoreLocations,       Read,            Number(id)) => read_store_location(ctx, id),
+        (StoreLocations,       Update,          Number(id)) => update_store_location(ctx, id),
+        (StoreLocations,       Delete,          Number(id)) => delete_store_location(ctx, id),
 
-        ("people",                Create,          _)          => manages(ctx, None),
-        ("people",                Read,            NoId)       => belongs(ctx, None),
-        ("people",                Read,            Number(id)) => read_person(ctx, id),
-        ("people",                Update,          Number(id)) => update_person(ctx, id),
-        ("people",                Delete,          Number(id)) => delete_person(ctx, id),
+        (People,               Create,          _)          => manages(ctx, None),
+        (People,               Read,            NoId)       => belongs(ctx, None),
+        (People,               Read,            Number(id)) => read_person(ctx, id),
+        (People,               Update,          Number(id)) => update_person(ctx, id),
+        (People,               Delete,          Number(id)) => delete_person(ctx, id),
 
-        ("entities",              Create,          _)          => is_admin(ctx, ctx.person_id),
-        ("entities",              Read,            NoId)       => belongs(ctx, None),
-        ("entities",              Read,            Number(id)) => belongs(ctx, Some(id)),
-        ("entities",              Update,          _)          => is_admin(ctx, ctx.person_id),
-        ("entities",              Delete,          Number(id)) => delete_entity(ctx, id),
+        (Entities,             Create,          _)          => is_admin(ctx, ctx.person_id),
+        (Entities,             Read,            NoId)       => belongs(ctx, None),
+        (Entities,             Read,            Number(id)) => belongs(ctx, Some(id)),
+        (Entities,             Update,          _)          => is_admin(ctx, ctx.person_id),
+        (Entities,             Delete,          Number(id)) => delete_entity(ctx, id),
 
-        ("bookmarks",             _,               _)          => reads_products(ctx),
+        (Bookmarks,            _,               _)          => reads_products(ctx),
 
-        ("stocks",                _,               _)          => storages(ctx, Read, None),
+        (Stocks,               _,               _)          => storages(ctx, Read, None),
 
         _ => Ok(false),
     }
@@ -1022,7 +1024,7 @@ mod tests {
                 db: &db_connection,
                 person_id,
             };
-            authorize(&ctx, item, action, id).unwrap()
+            authorize(&ctx, item.parse().unwrap(), action, id).unwrap()
         };
         let read = Action::Read;
 
@@ -1169,10 +1171,12 @@ mod tests {
             (2, "stocks", read, Number(1), true),
             (9, "stocks", read, Number(1), false),
             (6, "stocks", read, Number(1), false),
-            // Not a protected item: refused if asked.
-            (1, "exportproducts", read, NoId, false),
-            (1, "rproducts", read, NoId, false),
-            (1, "connecteduser", read, NoId, false),
+            // Not listed: refused.
+            (1, "bookmarks", Update, NoId, true),
+            (1, "stocks", Delete, Number(1), true),
+            (1, "people", Create, Number(1), true),
+            (1, "entities", Delete, NoId, false),
+            (1, "people", read, Text, false),
         ];
 
         for (person_id, item, action, id, expected) in cases {

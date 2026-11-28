@@ -74,7 +74,7 @@ use chimitheque_db::{
     init::{create_tables, populate_db_with_base_data, sanitize},
     person::{get_admins, set_person_admin, unset_person_admin},
 };
-use chimitheque_types::{person::Person, requestfilter::RequestFilter};
+use chimitheque_types::{permission::ProtectedItem, person::Person, requestfilter::RequestFilter};
 use dashmap::DashMap;
 use governor::{Quota, RateLimiter};
 use http::HeaderValue;
@@ -371,25 +371,17 @@ async fn authenticate_middleware(
     response
 }
 
-/// The protected items: the first path segment of the endpoints checked by
-/// `authorization::authorize`. The other endpoints (exports, connected user,
-/// validations…) only require to be logged in.
-const PROTECTED_ITEMS: [&str; 8] = [
-    "store_locations",
-    "people",
-    "entities",
-    "stocks",
-    "products",
-    "storages",
-    "bookmarks",
-    "borrows",
-];
-
-/// Returns the item of the first path segment: an `_old` endpoint returns the
-/// same data as its counterpart in another format, and is checked as it, e.g.
-/// `people_old` as `people`.
-fn path_item(first_segment: &str) -> &str {
-    first_segment.strip_suffix("_old").unwrap_or(first_segment)
+/// Returns the protected item of the first path segment, checked by
+/// `authorization::authorize`, or `None` for an endpoint that only requires to
+/// be logged in (exports, connected user, validations…). An `_old` endpoint
+/// returns the same data as its counterpart in another format, and is checked
+/// as it, e.g. `people_old` as `people`.
+fn protected_item(first_segment: &str) -> Option<ProtectedItem> {
+    first_segment
+        .strip_suffix("_old")
+        .unwrap_or(first_segment)
+        .parse()
+        .ok()
 }
 
 // Authorize the connected user to perform the request action, with
@@ -458,8 +450,7 @@ async fn authorize_middleware(
     debug!("item_id: {:?}", item_id);
 
     // Check the protected endpoints.
-    let item = path_item(&item);
-    if PROTECTED_ITEMS.contains(&item) {
+    if let Some(item) = protected_item(&item) {
         let request_id = headers
             .get(REQUEST_ID_HEADER)
             .and_then(|v| v.to_str().ok())
@@ -1028,21 +1019,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_path_item() {
-        assert_eq!(path_item("people"), "people");
-        assert_eq!(path_item("people_old"), "people");
-        assert_eq!(path_item("store_locations_old"), "store_locations");
-        assert_eq!(path_item("exportproducts"), "exportproducts");
+    fn test_protected_item() {
+        assert_eq!(protected_item("people"), Some(ProtectedItem::People));
+        assert_eq!(protected_item("stocks"), Some(ProtectedItem::Stocks));
 
         // The _old endpoints are checked as their counterpart.
-        for item in [
-            "products_old",
-            "storages_old",
-            "store_locations_old",
-            "people_old",
-            "entities_old",
+        for (item, expected) in [
+            ("products_old", ProtectedItem::Products),
+            ("storages_old", ProtectedItem::Storages),
+            ("store_locations_old", ProtectedItem::StoreLocations),
+            ("people_old", ProtectedItem::People),
+            ("entities_old", ProtectedItem::Entities),
         ] {
-            assert!(PROTECTED_ITEMS.contains(&path_item(item)), "{item}");
+            assert_eq!(protected_item(item), Some(expected), "{item}");
         }
         // Logged-in users only.
         for item in [
@@ -1051,8 +1040,10 @@ mod tests {
             "connecteduser",
             "validate",
             "versioninfo",
+            "rproducts",
+            "old",
         ] {
-            assert!(!PROTECTED_ITEMS.contains(&path_item(item)), "{item}");
+            assert_eq!(protected_item(item), None, "{item}");
         }
     }
 }
