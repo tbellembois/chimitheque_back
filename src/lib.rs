@@ -99,7 +99,7 @@ use tower_sessions::{
     cookie::{SameSite, time::Duration},
 };
 use tracing::{Span, error, info_span};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use tracing_opentelemetry::OpenTelemetryLayer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -569,228 +569,157 @@ fn init_tracing_with_opentelemetry() {
         .init();
 }
 
-pub async fn run(
-    db_path: String,
-    admins: String,
-    keycloak_base_url: String,
-    keycloak_realm: String,
-    keycloak_client_id: String,
-) {
-    // Initialize tracing with OpenTelemetry.
-    init_tracing_with_opentelemetry();
-
-    // Create DB pool.
-    info!("creating DB pool for {db_path}");
-
-    let manager = SqliteConnectionManager::file(db_path.clone())
-        .with_init(|conn: &mut Connection| {
-            // Set busy_timeout FIRST so concurrent connection inits wait cleanly.
-            conn.busy_timeout(std::time::Duration::from_secs(10))?;
-
-            // Load SQLite extensions directory.
-            let sql_extension_dir = env::var("SQLITE_EXTENSION_DIR")
-                .expect("Missing SQLITE_EXTENSION_DIR environment variable.");
-
-            // Enable extension loading
-            unsafe { conn.load_extension_enable() }?;
-
-            // Load the extension (example path)
-            unsafe {
-                conn.load_extension(
-                    format!("{}/{}", sql_extension_dir, "regex0.so"),
-                    None::<&str>,
-                )
-            }?;
-
-            // Disable again for safety.
-            conn.load_extension_disable()?;
-
-            // Set journal mode to WAL and verify the change.
-            conn.pragma_update_and_check(None, "journal_mode", "WAL", |mode| {
-                if mode.get::<_, String>(0) == Ok("wal".to_string()) {
-                    Ok(())
-                } else {
-                    Err(rusqlite::Error::SqliteFailure(
-                        rusqlite::ffi::Error {
-                            code: rusqlite::ffi::ErrorCode::Unknown,
-                            extended_code: 0,
-                        },
-                        Some(format!("Failed to set WAL mode, got: {mode:?}")),
-                    ))
-                }
-            })
-            .expect("Failed to set WAL mode");
-
-            // Explicitly retain the standard automatic checkpoint threshold.
-            conn.pragma_update(None, "wal_autocheckpoint", 1000)?;
-
-            // Enable foreign keys.
-            conn.execute("PRAGMA foreign_keys = ON", [])
-                .expect("Failed to enable foreign keys");
-
-            // Set synchronous mode to NORMAL.
-            conn.execute("PRAGMA synchronous = NORMAL", [])
-                .expect("Failed to set synchronous mode");
-
-            // Set cache size to -65536 (64MB).
-            conn.execute("PRAGMA cache_size = -65536", [])
-                .expect("Failed to set cache size");
-
-            // Set temp store to MEMORY to avoid disk I/O.
-            conn.execute("PRAGMA temp_store = MEMORY", [])
-                .expect("Failed to set temp store to MEMORY");
-
-            Ok(())
-        })
-        .with_flags(
-            OpenFlags::default()
-                .union(rusqlite::OpenFlags::SQLITE_OPEN_FULL_MUTEX)
-                .union(rusqlite::OpenFlags::SQLITE_OPEN_CREATE)
-                .union(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE),
-        );
-
-    let db_connection_pool = r2d2::Pool::builder().max_size(20).build(manager).unwrap();
-    let mut db_connection = db_connection_pool.get().unwrap();
-
-    // Run one-time startup maintenance on a single connection
-    {
-        db_connection
-            .execute_batch("PRAGMA optimize;")
-            .expect("Failed to analyze database");
-        // Only run VACUUM manually or during scheduled downtime, not on every boot.
-    }
-
-    // Initialize database.
-    create_tables(&mut db_connection).unwrap();
-    populate_db_with_base_data(&mut db_connection).unwrap();
-    if let Err(err) = sanitize(&mut db_connection, true) {
-        error!("skipping sanitize error: {}", err);
-    }
-
-    // Capture command line admins - add admin@chimitheque.fr.
-    let re = Regex::new(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b").unwrap();
-    let mut command_line_admins: Vec<&str> =
-        re.find_iter(admins.as_str()).map(|m| m.as_str()).collect();
+/// Makes the people of the `admins` list, and `admin@chimitheque.fr`, the
+/// admins, and removes the other admins. The list holds emails separated by
+/// anything else, e.g. `a@example.com,b@example.com`.
+///
+/// An email of the list with no person yet, who never logged in, is skipped
+/// with a warning: they become an admin at the next start after their first
+/// login.
+///
+/// # Errors
+///
+/// Returns an error if a query fails.
+pub(crate) fn sync_admins(
+    db_connection: &mut Connection,
+    admins: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let re = Regex::new(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")?;
+    let mut command_line_admins: Vec<&str> = re.find_iter(admins).map(|m| m.as_str()).collect();
     command_line_admins.push("admin@chimitheque.fr");
 
     info!("command line admins: {:#?}", command_line_admins);
 
-    // Getting current admins emails.
-    let current_admins: Vec<String> = get_admins(&db_connection)
-        .unwrap_or_default()
-        .iter()
-        .map(|p| p.person_email.clone())
-        .collect();
+    let current_admins = get_admins(db_connection)?;
 
-    info!("current admins: {:#?}", current_admins);
+    info!(
+        "current admins: {:#?}",
+        current_admins
+            .iter()
+            .map(|admin| admin.person_email.as_str())
+            .collect::<Vec<_>>()
+    );
 
     // Adding new admins.
     for command_line_admin in &command_line_admins {
-        debug!("command line admin: {}", command_line_admin);
-
-        if current_admins.contains(&command_line_admin.to_string()) {
+        if current_admins
+            .iter()
+            .any(|admin| admin.person_email == *command_line_admin)
+        {
             info!("{} is already an admin", command_line_admin);
-        } else {
-            let person_id = chimitheque_db::person::get_people(
-                &db_connection,
-                &RequestFilter {
-                    person_email: Some(command_line_admin.to_string()),
-                    ..Default::default()
-                },
-                1,
-            )
-            .unwrap()
-            .0
-            .first()
-            .unwrap()
-            .person_id
-            .unwrap();
+            continue;
+        }
 
+        // Person 1 is an admin of the base data: they see all the people.
+        let (people, _) = chimitheque_db::person::get_people(
+            db_connection,
+            &RequestFilter {
+                person_email: Some((*command_line_admin).to_string()),
+                ..Default::default()
+            },
+            1,
+        )?;
+
+        if let Some(person_id) = people.first().and_then(|person| person.person_id) {
             info!("adding new admin: {}", command_line_admin);
-            set_person_admin(&mut db_connection, person_id).unwrap();
+            set_person_admin(db_connection, person_id)?;
+        } else {
+            warn!(
+                "{} is not a person yet: they become an admin at the next start after their first login",
+                command_line_admin
+            );
         }
     }
 
     // Removing former admins.
     for current_admin in &current_admins {
-        debug!("current_admin admin: {}", current_admin);
-
-        if !command_line_admins.contains(&current_admin.as_str()) {
-            let person_id = chimitheque_db::person::get_people(
-                &db_connection,
-                &RequestFilter {
-                    person_email: Some(current_admin.clone()),
-                    ..Default::default()
-                },
-                1,
-            )
-            .unwrap()
-            .0
-            .first()
-            .unwrap()
-            .person_id
-            .unwrap();
-
-            info!("removing admin: {}", current_admin);
-            unset_person_admin(&mut db_connection, person_id).unwrap();
+        if let Some(person_id) = current_admin.person_id
+            && !command_line_admins.contains(&current_admin.person_email.as_str())
+        {
+            info!("removing admin: {}", current_admin.person_email);
+            unset_person_admin(db_connection, person_id)?;
         }
     }
 
-    let session_store = MemoryStore::default();
-    let session_layer = SessionManagerLayer::new(session_store)
-        .with_secure(false)
-        .with_same_site(SameSite::Lax)
-        .with_expiry(Expiry::OnInactivity(Duration::seconds(120)));
+    Ok(())
+}
 
-    // Initialize rate limiter for pubchem requests.
-    info!("initialize the request rate limiter");
+/// Sets up a new database connection: the regex extension, then the pragmas.
+/// `wal` sets the WAL journal mode, which an in-memory database does not
+/// support.
+///
+/// # Errors
+///
+/// Returns an error if the extension can not be loaded or a pragma can not be
+/// set.
+///
+/// # Panics
+///
+/// Panics if the `SQLITE_EXTENSION_DIR` environment variable is missing.
+pub(crate) fn connection_init(conn: &mut Connection, wal: bool) -> Result<(), rusqlite::Error> {
+    // Set busy_timeout FIRST so concurrent connection inits wait cleanly.
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
 
-    let rate_limiter = RateLimiter::direct(Quota::per_second(NonZeroU32::new(5).unwrap()));
+    // Load SQLite extensions directory.
+    let sql_extension_dir = env::var("SQLITE_EXTENSION_DIR")
+        .expect("Missing SQLITE_EXTENSION_DIR environment variable.");
 
-    let state = AppState {
-        db_connection_pool: Arc::new(db_connection_pool),
-        rate_limiter: Arc::new(rate_limiter),
-        keycloak_client_id,
-        keycloak_realm,
-        keycloak_base_url,
-        pkce_store: Arc::new(Mutex::new(DashMap::new())),
-    };
+    // Enable extension loading.
+    unsafe { conn.load_extension_enable() }?;
 
-    //     requests
-    //        |
-    //        v
-    // +----- layer_three -----+
-    // | +---- layer_two ----+ |
-    // | | +-- layer_one --+ | |
-    // | | |               | | |
-    // | | |    handler    | | |
-    // | | |               | | |
-    // | | +-- layer_one --+ | |
-    // | +---- layer_two ----+ |
-    // +----- layer_three -----+
-    //        |
-    //        v
-    //     responses
+    // Load the regex extension.
+    unsafe {
+        conn.load_extension(
+            format!("{}/{}", sql_extension_dir, "regex0.so"),
+            None::<&str>,
+        )
+    }?;
 
-    // Build your custom TLS HTTP client (with self-signed cert).
-    let tls_config = ureq::tls::TlsConfig::builder()
-        .disable_verification(true) // ✨ allow self-signed
-        .build();
+    // Disable again for safety.
+    conn.load_extension_disable()?;
 
-    // Build request config.
-    let config = Config::builder().tls_config(tls_config).build();
+    // Set journal mode to WAL and verify the change.
+    if wal {
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |mode| {
+            if mode.get::<_, String>(0) == Ok("wal".to_string()) {
+                Ok(())
+            } else {
+                Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error {
+                        code: rusqlite::ffi::ErrorCode::Unknown,
+                        extended_code: 0,
+                    },
+                    Some(format!("Failed to set WAL mode, got: {mode:?}")),
+                ))
+            }
+        })?;
 
-    // Create shared agent.
-    let http_client = Arc::new(config.new_agent());
+        // Explicitly retain the standard automatic checkpoint threshold.
+        conn.pragma_update(None, "wal_autocheckpoint", 1000)?;
+    }
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    // Enable foreign keys.
+    conn.execute("PRAGMA foreign_keys = ON", [])?;
 
-    info!("initialize routes");
+    // Set synchronous mode to NORMAL.
+    conn.execute("PRAGMA synchronous = NORMAL", [])?;
 
-    let app = Router::new()
+    // Set cache size to -65536 (64MB).
+    conn.execute("PRAGMA cache_size = -65536", [])?;
+
+    // Set temp store to MEMORY to avoid disk I/O.
+    conn.execute("PRAGMA temp_store = MEMORY", [])?;
+
+    Ok(())
+}
+
+/// The API routes, checked by the authorize middleware.
+///
+/// The person is read from the `CHIMITHEQUE_PERSON_ID_HEADER` request header,
+/// which `authenticate_middleware` sets from the checked token: the router must
+/// never be served without the layers added by [`run`].
+pub(crate) fn api_routes(state: &AppState) -> Router<AppState> {
+    Router::new()
         .route("/versioninfo", get(get_version_info))
         //
         .route("/connecteduser", get(get_connected_user))
@@ -976,6 +905,106 @@ pub async fn run(
             state.clone(),
             authorize_middleware,
         ))
+}
+
+pub async fn run(
+    db_path: String,
+    admins: String,
+    keycloak_base_url: String,
+    keycloak_realm: String,
+    keycloak_client_id: String,
+) {
+    // Initialize tracing with OpenTelemetry.
+    init_tracing_with_opentelemetry();
+
+    // Create DB pool.
+    info!("creating DB pool for {db_path}");
+
+    let manager = SqliteConnectionManager::file(db_path.clone())
+        .with_init(|conn: &mut Connection| connection_init(conn, true))
+        .with_flags(
+            OpenFlags::default()
+                .union(rusqlite::OpenFlags::SQLITE_OPEN_FULL_MUTEX)
+                .union(rusqlite::OpenFlags::SQLITE_OPEN_CREATE)
+                .union(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE),
+        );
+
+    let db_connection_pool = r2d2::Pool::builder().max_size(20).build(manager).unwrap();
+    let mut db_connection = db_connection_pool.get().unwrap();
+
+    // Run one-time startup maintenance on a single connection
+    {
+        db_connection
+            .execute_batch("PRAGMA optimize;")
+            .expect("Failed to analyze database");
+        // Only run VACUUM manually or during scheduled downtime, not on every boot.
+    }
+
+    // Initialize database.
+    create_tables(&mut db_connection).unwrap();
+    populate_db_with_base_data(&mut db_connection).unwrap();
+    if let Err(err) = sanitize(&mut db_connection, true) {
+        error!("skipping sanitize error: {}", err);
+    }
+
+    // Set the admins from the command line.
+    sync_admins(&mut db_connection, &admins).unwrap();
+
+    let session_store = MemoryStore::default();
+    let session_layer = SessionManagerLayer::new(session_store)
+        .with_secure(false)
+        .with_same_site(SameSite::Lax)
+        .with_expiry(Expiry::OnInactivity(Duration::seconds(120)));
+
+    // Initialize rate limiter for pubchem requests.
+    info!("initialize the request rate limiter");
+
+    let rate_limiter = RateLimiter::direct(Quota::per_second(NonZeroU32::new(5).unwrap()));
+
+    let state = AppState {
+        db_connection_pool: Arc::new(db_connection_pool),
+        rate_limiter: Arc::new(rate_limiter),
+        keycloak_client_id,
+        keycloak_realm,
+        keycloak_base_url,
+        pkce_store: Arc::new(Mutex::new(DashMap::new())),
+    };
+
+    //     requests
+    //        |
+    //        v
+    // +----- layer_three -----+
+    // | +---- layer_two ----+ |
+    // | | +-- layer_one --+ | |
+    // | | |               | | |
+    // | | |    handler    | | |
+    // | | |               | | |
+    // | | +-- layer_one --+ | |
+    // | +---- layer_two ----+ |
+    // +----- layer_three -----+
+    //        |
+    //        v
+    //     responses
+
+    // Build your custom TLS HTTP client (with self-signed cert).
+    let tls_config = ureq::tls::TlsConfig::builder()
+        .disable_verification(true) // ✨ allow self-signed
+        .build();
+
+    // Build request config.
+    let config = Config::builder().tls_config(tls_config).build();
+
+    // Create shared agent.
+    let http_client = Arc::new(config.new_agent());
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    info!("initialize routes");
+
+    let app = api_routes(&state)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             authenticate_middleware,
@@ -1017,6 +1046,86 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set_extension_dir() {
+        unsafe {
+            std::env::set_var("SQLITE_EXTENSION_DIR", "src/extensions");
+        };
+    }
+
+    #[test]
+    fn test_connection_init() {
+        set_extension_dir();
+
+        let mut db_connection = Connection::open_in_memory().unwrap();
+        connection_init(&mut db_connection, false).unwrap();
+
+        // The foreign keys and the regex extension.
+        let foreign_keys: i64 = db_connection
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(foreign_keys, 1);
+        let matches: bool = db_connection
+            .query_row("SELECT 'H350' REGEXP '^H[0-9]+$'", [], |row| row.get(0))
+            .unwrap();
+        assert!(matches);
+
+        // An in-memory database keeps its journal mode, and refuses WAL.
+        let journal_mode: String = db_connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal_mode, "memory");
+        let mut db_connection = Connection::open_in_memory().unwrap();
+        assert!(connection_init(&mut db_connection, true).is_err());
+    }
+
+    #[test]
+    fn test_sync_admins() {
+        set_extension_dir();
+        let mut db_connection = chimitheque_db::init::connect_test();
+        create_tables(&mut db_connection).unwrap();
+        populate_db_with_base_data(&mut db_connection).unwrap();
+        // alice writes the products, bob is an admin.
+        db_connection
+            .execute_batch(
+                "INSERT INTO person (person_id, person_email) VALUES
+                   (2, 'alice@example.com'), (3, 'bob@example.com');
+                 INSERT INTO admin (admin_person_id) VALUES (3);
+                 INSERT INTO permission (person, permission_name, permission_item, permission_entity)
+                   VALUES (2, 'w', 'products', NULL);",
+            )
+            .unwrap();
+        let admins = |db_connection: &Connection| -> Vec<String> {
+            get_admins(db_connection)
+                .unwrap()
+                .into_iter()
+                .map(|admin| admin.person_email)
+                .collect()
+        };
+
+        // alice becomes an admin, and loses her permission; bob is not one
+        // any more; carol, who never logged in, is skipped; the default admin
+        // stays.
+        for _ in 0..2 {
+            sync_admins(&mut db_connection, "alice@example.com, carol@example.com").unwrap();
+            assert_eq!(
+                admins(&db_connection),
+                ["admin@chimitheque.fr", "alice@example.com"]
+            );
+        }
+        let permissions: i64 = db_connection
+            .query_row(
+                "SELECT COUNT(*) FROM permission WHERE person = 2",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(permissions, 0);
+
+        // An empty list: the default admin only.
+        sync_admins(&mut db_connection, "").unwrap();
+        assert_eq!(admins(&db_connection), ["admin@chimitheque.fr"]);
+    }
 
     #[test]
     fn test_protected_item() {
