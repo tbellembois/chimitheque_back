@@ -10,6 +10,8 @@ mod authorization;
 pub mod axumrequestfilter;
 pub mod errors;
 pub mod handlers;
+#[cfg(test)]
+mod test_utils;
 pub mod utils;
 
 use crate::{
@@ -400,10 +402,8 @@ async fn authorize_middleware(
         return next.run(request).await;
     }
 
-    // Development mode: bypass auth.
-    if std::env::var("BYPASS_AUTH").is_ok() {
-        return next.run(request).await;
-    }
+    // No BYPASS_AUTH here: in development, it makes everyone the admin, whose
+    // requests are checked as any other.
 
     // Get the item ID.
     let item_id = PathId::parse(id.as_ref().map(|id| id.as_str()));
@@ -1046,6 +1046,130 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::{execute_batch, send, test_state};
+    use axum::http::{Method, StatusCode};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn test_person_id_header() {
+        let state = test_state("test_person_id_header");
+        let app = api_routes(&state).with_state(state);
+
+        // The admin.
+        assert_eq!(
+            send(&app, Some("1"), Method::GET, "/storages", None).await,
+            (StatusCode::OK, json!([[], 0]))
+        );
+
+        // No header: refused by authorize on a protected item, and by the
+        // handler on an endpoint that only requires to be logged in.
+        for uri in ["/storages", "/connecteduser"] {
+            assert_eq!(
+                send(&app, None, Method::GET, uri, None).await.0,
+                StatusCode::FORBIDDEN,
+                "{uri}"
+            );
+        }
+
+        // A header that is not a number.
+        assert_eq!(
+            send(&app, Some("abc"), Method::GET, "/storages", None)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // An unknown person has no right.
+        assert_eq!(
+            send(&app, Some("999"), Method::GET, "/storages", None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn test_authenticate_middleware() {
+        let state = test_state("test_authenticate_middleware");
+        execute_batch(
+            &state,
+            "INSERT INTO person (person_id, person_email) VALUES (3, 'chemistry.user@example.com');",
+        );
+        // authenticate_middleware after jwt_middleware, which gives the email
+        // of the checked token; the route returns the person id it gets.
+        let app = |email: &str| {
+            Router::new()
+                .route(
+                    "/whoami",
+                    get(|headers: HeaderMap| async move {
+                        headers[CHIMITHEQUE_PERSON_ID_HEADER]
+                            .to_str()
+                            .unwrap()
+                            .to_string()
+                    }),
+                )
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    authenticate_middleware,
+                ))
+                .layer(Extension(AuthContext {
+                    sub: String::new(),
+                    email: email.to_string(),
+                }))
+                .with_state(state.clone())
+        };
+
+        // The person of the token, whatever the header the client sends.
+        for header in [None, Some("1")] {
+            assert_eq!(
+                send(
+                    &app("chemistry.user@example.com"),
+                    header,
+                    Method::GET,
+                    "/whoami",
+                    None
+                )
+                .await,
+                (StatusCode::OK, json!(3)),
+                "{header:?}"
+            );
+        }
+
+        // An unknown email: a new person, created at their first login, with
+        // no right.
+        assert_eq!(
+            send(
+                &app("new.user@example.com"),
+                None,
+                Method::GET,
+                "/whoami",
+                None
+            )
+            .await,
+            (StatusCode::OK, json!(4))
+        );
+        assert_eq!(
+            send(
+                &app("new.user@example.com"),
+                None,
+                Method::GET,
+                "/whoami",
+                None
+            )
+            .await,
+            (StatusCode::OK, json!(4))
+        );
+        let db_connection = state.db_connection_pool.get().unwrap();
+        assert!(
+            !chimitheque_db::permission::person_belongs_to_entity(&db_connection, 4, None).unwrap()
+        );
+
+        // A token with no email.
+        assert_eq!(
+            send(&app(""), None, Method::GET, "/whoami", None).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 
     fn set_extension_dir() {
         unsafe {

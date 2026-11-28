@@ -85,5 +85,9 @@ chimitheque_pubchem = { path = "../chimitheque_pubchem" }
 [patch."https://github.com/tbellembois/chimitheque_defines.git"]
 chimitheque_defines = { path = "../chimitheque_defines" }
 
+[dev-dependencies]
+tokio = { version = "1.10.0", default-features = false, features = ["macros", "rt"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
 [build-dependencies]
 built = { version = "0.7", features = ["chrono", "git2"] }
