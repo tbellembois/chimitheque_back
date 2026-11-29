@@ -2,7 +2,8 @@
 
 ## common rules
 
-- tests should live in the test module of each handler file, using src/test_utils.rs and the fixture of chimitheque_db
+- handler tests should live in tests/, one file per handler file (tests/storage.rs for src/handlers/storage.rs), using the helpers of tests/common and the fixture of chimitheque_db
+- tests of private functions stay in the test module of their file, using src/test_utils.rs
 - test should use a unique database name per test, and never setting BYPASS_AUTH
 - expected error codes are 403 when the rules refuse, 400 for invalid data or an unknown reference, 500 never expected
 - do not tests the _old handlers

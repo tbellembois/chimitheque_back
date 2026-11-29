@@ -9,7 +9,7 @@ use tracing::info;
 
 use crate::{
     AppState,
-    authorization::{refuse_unless_manages_entity, refuse_unless_manages_store_location_entity},
+    authorization::refuse_unless_manages_entity,
     axumrequestfilter::AxumRequestFilter,
     errors::AppError,
     utils::{get_chimitheque_person_id_from_headers, refuse_if, refuse_missing_references},
@@ -25,10 +25,7 @@ pub async fn get_store_locations(
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
-    let chimitheque_person_id = match get_chimitheque_person_id_from_headers(&headers) {
-        Ok(chimitheque_person_id) => chimitheque_person_id,
-        Err(err) => return Err(err),
-    };
+    let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
@@ -62,10 +59,7 @@ pub async fn get_store_locations_old(
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
-    let chimitheque_person_id = match get_chimitheque_person_id_from_headers(&headers) {
-        Ok(chimitheque_person_id) => chimitheque_person_id,
-        Err(err) => return Err(err),
-    };
+    let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
@@ -132,8 +126,7 @@ pub async fn create_update_store_location(
         &chimitheque_db::storelocation::store_location_references(&store_location),
     )?;
 
-    // The store location is written in an entity the person manages, under a
-    // parent of an entity they manage too.
+    // The store location is written in an entity the person manages.
     if let Some(entity_id) = store_location
         .entity
         .as_ref()
@@ -141,18 +134,6 @@ pub async fn create_update_store_location(
     {
         refuse_unless_manages_entity(&db_connection, chimitheque_person_id, entity_id)?;
     }
-    if let Some(parent_id) = store_location
-        .store_location
-        .as_ref()
-        .and_then(|parent| parent.store_location_id)
-    {
-        refuse_unless_manages_store_location_entity(
-            &db_connection,
-            chimitheque_person_id,
-            parent_id,
-        )?;
-    }
-
     // A store location stays in its entity, with a parent of the same entity.
     let entity_id_of = |store_location_id| {
         chimitheque_db::storelocation::store_location_entity_id(&db_connection, store_location_id)
@@ -170,6 +151,13 @@ pub async fn create_update_store_location(
         Some(parent_id) => entity_id_of(parent_id)?,
         None => None,
     };
+
+    // Under a parent of an entity the person manages too: the parent exists,
+    // checked with the references.
+    if let Some(parent_entity_id) = parent_entity_id {
+        refuse_unless_manages_entity(&db_connection, chimitheque_person_id, parent_entity_id)?;
+    }
+
     check_store_location_entity(
         stored_entity_id,
         store_location

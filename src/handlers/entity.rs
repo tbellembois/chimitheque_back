@@ -24,10 +24,7 @@ pub async fn get_entities(
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_entity_id.
-    let chimitheque_person_id = match get_chimitheque_person_id_from_headers(&headers) {
-        Ok(chimitheque_person_id) => chimitheque_person_id,
-        Err(err) => return Err(err),
-    };
+    let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
@@ -58,10 +55,7 @@ pub async fn get_entities_old(
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_entity_id.
-    let chimitheque_person_id = match get_chimitheque_person_id_from_headers(&headers) {
-        Ok(chimitheque_person_id) => chimitheque_person_id,
-        Err(err) => return Err(err),
-    };
+    let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
@@ -171,10 +165,7 @@ pub async fn get_entity_stock(
     info!("get_entity_stock");
 
     // Get the chimitheque_entity_id.
-    let chimitheque_person_id = match get_chimitheque_person_id_from_headers(&headers) {
-        Ok(chimitheque_person_id) => chimitheque_person_id,
-        Err(err) => return Err(err),
-    };
+    let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();

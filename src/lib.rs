@@ -656,7 +656,7 @@ pub(crate) fn sync_admins(
 /// # Panics
 ///
 /// Panics if the `SQLITE_EXTENSION_DIR` environment variable is missing.
-pub(crate) fn connection_init(conn: &mut Connection, wal: bool) -> Result<(), rusqlite::Error> {
+pub fn connection_init(conn: &mut Connection, wal: bool) -> Result<(), rusqlite::Error> {
     // Set busy_timeout FIRST so concurrent connection inits wait cleanly.
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
 
@@ -718,7 +718,7 @@ pub(crate) fn connection_init(conn: &mut Connection, wal: bool) -> Result<(), ru
 /// The person is read from the `CHIMITHEQUE_PERSON_ID_HEADER` request header,
 /// which `authenticate_middleware` sets from the checked token: the router must
 /// never be served without the layers added by [`run`].
-pub(crate) fn api_routes(state: &AppState) -> Router<AppState> {
+pub fn api_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/versioninfo", get(get_version_info))
         //
@@ -1049,44 +1049,6 @@ mod tests {
     use crate::test_utils::{execute_batch, send, test_state};
     use axum::http::{Method, StatusCode};
     use serde_json::json;
-
-    #[tokio::test]
-    async fn test_person_id_header() {
-        let state = test_state("test_person_id_header");
-        let app = api_routes(&state).with_state(state);
-
-        // The admin.
-        assert_eq!(
-            send(&app, Some("1"), Method::GET, "/storages", None).await,
-            (StatusCode::OK, json!([[], 0]))
-        );
-
-        // No header: refused by authorize on a protected item, and by the
-        // handler on an endpoint that only requires to be logged in.
-        for uri in ["/storages", "/connecteduser"] {
-            assert_eq!(
-                send(&app, None, Method::GET, uri, None).await.0,
-                StatusCode::FORBIDDEN,
-                "{uri}"
-            );
-        }
-
-        // A header that is not a number.
-        assert_eq!(
-            send(&app, Some("abc"), Method::GET, "/storages", None)
-                .await
-                .0,
-            StatusCode::BAD_REQUEST
-        );
-
-        // An unknown person has no right.
-        assert_eq!(
-            send(&app, Some("999"), Method::GET, "/storages", None)
-                .await
-                .0,
-            StatusCode::FORBIDDEN
-        );
-    }
 
     #[tokio::test]
     async fn test_authenticate_middleware() {

@@ -1,9 +1,6 @@
-//! Test helpers: an application state on an in-memory database, and requests
-//! sent to a router as a person.
-//!
-//! The tests send requests to [`api_routes`](crate::api_routes) with the
-//! person id header, as `authenticate_middleware` sets it after checking the
-//! token: the `authorize` rules and the handlers run as in production.
+//! Helpers of the unit tests of `src`: an application state on an in-memory
+//! database, and requests sent to a router. The handlers are tested in
+//! `tests/`, with the helpers of `tests/common`.
 //!
 //! Never set `BYPASS_AUTH` in a test: the environment is shared by the tests
 //! running in parallel, and the requests of the others would come from the
@@ -56,15 +53,6 @@ pub(crate) fn test_state(name: &str) -> AppState {
         keycloak_realm: String::new(),
         pkce_store: Arc::new(Mutex::new(DashMap::new())),
     }
-}
-
-/// Returns [`test_state`] with the test fixture of `chimitheque_db`: its
-/// entities, people, store locations, products and storages, used with the
-/// profiles of `chimitheque_db::test_utils::profiles`.
-pub(crate) fn test_state_with_fixture(name: &str) -> AppState {
-    let state = test_state(name);
-    chimitheque_db::test_utils::load_test_fixture(&state.db_connection_pool.get().unwrap());
-    state
 }
 
 /// Runs the SQL statements on the database of the state, e.g. to add people.

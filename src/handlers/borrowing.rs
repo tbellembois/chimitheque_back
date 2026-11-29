@@ -32,10 +32,7 @@ pub async fn toogle_borrowing(
     Path(path_params): Path<ToogleBorrowingPathParameters>,
 ) -> Result<(), AppError> {
     // Get the chimitheque_person_id.
-    let chimitheque_person_id = match get_chimitheque_person_id_from_headers(&headers) {
-        Ok(chimitheque_person_id) => chimitheque_person_id,
-        Err(err) => return Err(err),
-    };
+    let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
     // Sanitize the borrowing: the comment is trimmed, and an empty comment
     // is stored as NULL.

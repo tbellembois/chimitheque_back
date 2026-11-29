@@ -38,11 +38,6 @@ impl Action {
             _ => None,
         }
     }
-
-    /// Whether the action writes.
-    fn writes(self) -> bool {
-        self != Self::Read
-    }
 }
 
 /// The item id of the request path.
@@ -273,7 +268,7 @@ fn storages(ctx: &Ctx, action: Action, entity_id: Option<u64>) -> Result<bool, A
     db(chimitheque_db::permission::person_can_access_storages(
         ctx.db,
         ctx.person_id,
-        action.writes(),
+        action != Action::Read,
         entity_id,
     ))
 }
@@ -442,7 +437,14 @@ pub(crate) fn check_person_save(
         let stored_fixed_grants: Vec<Grant> =
             stored_grants.iter().filter(is_fixed).cloned().collect();
 
-        if !same_grants(&fixed_grants, &stored_fixed_grants) {
+        // The same grants, in any order.
+        if !(fixed_grants
+            .iter()
+            .all(|grant| stored_fixed_grants.contains(grant))
+            && stored_fixed_grants
+                .iter()
+                .all(|grant| fixed_grants.contains(grant)))
+        {
             return Err(
                 "only an admin can change the permissions on the entities you do not manage, or of their people"
                     .to_string(),
@@ -484,7 +486,13 @@ pub(crate) fn refuse_unless_can_write_storages_in(
     person_id: u64,
     store_location_id: u64,
 ) -> Result<(), AppError> {
-    let entity_id = known_store_location_entity(db_connection, store_location_id)?;
+    let entity_id = db(chimitheque_db::storelocation::store_location_entity_id(
+        db_connection,
+        store_location_id,
+    ))?
+    .ok_or_else(|| {
+        AppError::InputValidation(format!("unknown store_location id {store_location_id}"))
+    })?;
     if db(chimitheque_db::permission::person_can_access_storages(
         db_connection,
         person_id,
@@ -520,22 +528,6 @@ pub(crate) fn refuse_unless_manages_entity(
             "you do not manage entity {entity_id}"
         )))
     }
-}
-
-/// Refuses unless the person is an admin or manages the entity of the store
-/// location.
-///
-/// # Errors
-///
-/// Returns `AppError::InputValidation` on a refusal or an unknown store
-/// location, or `AppError::Database`.
-pub(crate) fn refuse_unless_manages_store_location_entity(
-    db_connection: &Connection,
-    person_id: u64,
-    store_location_id: u64,
-) -> Result<(), AppError> {
-    let entity_id = known_store_location_entity(db_connection, store_location_id)?;
-    refuse_unless_manages_entity(db_connection, person_id, entity_id)
 }
 
 /// Refuses to store a restricted product unless the person can read the
@@ -619,20 +611,6 @@ pub(crate) fn refuse_unless_can_write_product(
     Ok(())
 }
 
-/// The entity of the store location.
-fn known_store_location_entity(
-    db_connection: &Connection,
-    store_location_id: u64,
-) -> Result<u64, AppError> {
-    db(chimitheque_db::storelocation::store_location_entity_id(
-        db_connection,
-        store_location_id,
-    ))?
-    .ok_or_else(|| {
-        AppError::InputValidation(format!("unknown store_location id {store_location_id}"))
-    })
-}
-
 /// The ids of the entities the saved person is a member of.
 fn member_entity_ids(person: &Person) -> Vec<u64> {
     person
@@ -655,11 +633,6 @@ fn grants(permissions: &[Permission]) -> Vec<Grant> {
             )
         })
         .collect()
-}
-
-/// Returns whether both lists have the same grants, in any order.
-fn same_grants(a: &[Grant], b: &[Grant]) -> bool {
-    a.iter().all(|grant| b.contains(grant)) && b.iter().all(|grant| a.contains(grant))
 }
 
 #[cfg(test)]
@@ -1041,14 +1014,11 @@ mod tests {
             );
         }
 
-        // Managing the entity, or the entity of the store location.
+        // Managing the entity.
         assert!(refuse_unless_manages_entity(&db, 2, 1).is_ok());
         assert!(refuse_unless_manages_entity(&db, 1, 2).is_ok());
         assert!(refuse_unless_manages_entity(&db, 2, 2).is_err());
         assert!(refuse_unless_manages_entity(&db, 3, 1).is_err());
-        assert!(refuse_unless_manages_store_location_entity(&db, 2, 1).is_ok());
-        assert!(refuse_unless_manages_store_location_entity(&db, 2, 3).is_err());
-        assert!(refuse_unless_manages_store_location_entity(&db, 2, 99).is_err());
 
         // Restricted products: by the people who can read them.
         let product = |product_id: Option<u64>, restricted| Product {

@@ -89,10 +89,7 @@ pub async fn pubchem_create_update_product(
     info!("pubchem_create_update_product");
 
     // Get the chimitheque_person_id.
-    let chimitheque_person_id = match get_chimitheque_person_id_from_headers(&headers) {
-        Ok(chimitheque_person_id) => chimitheque_person_id,
-        Err(err) => return Err(err),
-    };
+    let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
