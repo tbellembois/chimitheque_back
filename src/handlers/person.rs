@@ -3,7 +3,8 @@ use axum::{
     extract::{Path, State},
     http::HeaderMap,
 };
-use chimitheque_types::{person::Person, requestfilter::RequestFilter};
+use chimitheque_db::reference::Reference;
+use chimitheque_types::{entity::Entity, person::Person, requestfilter::RequestFilter};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tracing::info;
@@ -42,8 +43,13 @@ pub async fn get_connected_user(
         chimitheque_person_id,
     );
 
+    // The person always reads themselves: no person for an unknown id.
     match maybe_people {
-        Ok((people, _)) => Ok(Json(people.first().unwrap().to_owned())),
+        Ok((people, _)) => people
+            .into_iter()
+            .next()
+            .map(Json)
+            .ok_or(AppError::PermissionDenied),
         Err(err) => Err(AppError::Database(err.to_string())),
     }
 }
@@ -162,9 +168,6 @@ pub async fn create_update_person(
         &chimitheque_db::person::person_references(&person),
     )?;
 
-    // A person removed from an entity loses its permissions.
-    drop_permissions_outside_entities(&mut person);
-
     // Managers, permissions and memberships the requester may not change.
     let requester = get_requester(&db_connection, chimitheque_person_id)?;
     let stored = match person.person_id {
@@ -183,6 +186,28 @@ pub async fn create_update_person(
         },
         None => StoredPerson::default(),
     };
+
+    // A person saved without their entities or permissions keeps them: an
+    // empty list removes them.
+    if person.entities.is_none() {
+        person.entities = Some(
+            stored
+                .member_entity_ids
+                .iter()
+                .map(|entity_id| Entity {
+                    entity_id: Some(*entity_id),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+    }
+    if person.permissions.is_none() {
+        person.permissions = Some(stored.permissions.clone());
+    }
+
+    // A person removed from an entity loses its permissions.
+    drop_permissions_outside_entities(&mut person);
+
     check_person_save(&requester, &stored, &person).map_err(AppError::InputValidation)?;
 
     let mayerr_person_id = chimitheque_db::person::create_update_person(&mut db_connection, person);
@@ -200,16 +225,17 @@ pub async fn delete_person(
     info!("delete_person: {}", id);
 
     // Products and storages of a deleted person are given to the admin
-    // (person 1), so the admin can not be deleted.
-    if id == 1 {
-        return Err(AppError::InputValidation(
-            "the Chimithèque admin can not be deleted".to_string(),
-        ));
-    }
+    // (person 1), who can not be deleted: the rules refuse to delete an admin,
+    // see `can_delete_person`.
 
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
+
+    refuse_missing_references(
+        &db_connection,
+        &[Reference::new("person", "person", Some(id))],
+    )?;
 
     match chimitheque_db::person::delete_person(&mut db_connection, id) {
         Ok(()) => Ok(()),
