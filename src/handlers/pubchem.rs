@@ -114,9 +114,13 @@ pub async fn pubchem_create_update_product(
         ..Default::default()
     };
 
-    // update? The imported data replaces the product.
+    // update? The imported data replaces the product, which stays restricted:
+    // the PubChem data does not say it.
     if path_params.id > 0 {
         product.product_id = Some(path_params.id);
+        product.product_restricted =
+            chimitheque_db::product::product_is_restricted(&db_connection, path_params.id)
+                .map_err(|err| AppError::Database(err.to_string()))?;
     }
 
     // Then validate and save it like any other product.

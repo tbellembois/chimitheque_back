@@ -90,6 +90,7 @@ pub(crate) fn authorize(ctx: &Ctx, item: ProtectedItem, action: Action, id: Path
 
     match (item, action, id) {
         // item                action           id
+        (Products,             Create,          Number(id)) => can_update_product(ctx, id),
         (Products,             Create,          _)          => can_writes_products(ctx),
         (Products,             Read,            _)          => can_reads_products(ctx),
         (Products,             Update,          Number(id)) => can_update_product(ctx, id),
@@ -1107,6 +1108,10 @@ mod tests {
             (3, "products", Update, Number(2), false),
             (8, "products", Create, NoId, true),
             (8, "products", Create, Number(1), true),
+            // A create with an id updates the product, e.g. an import of a
+            // PubChem product: a restricted one by the people who read it.
+            (8, "products", Create, Number(3), false),
+            (2, "products", Create, Number(3), true),
             (8, "products", Update, Number(2), true),
             (8, "products", Delete, Number(2), true),
             (2, "products", Update, Number(2), true),
