@@ -118,12 +118,20 @@ pub(crate) fn authorize(ctx: &Ctx, item: ProtectedItem, action: Action, id: Path
         (Entities,             Update,          _)          => is_admin(ctx, ctx.person_id),
         (Entities,             Delete,          Number(id)) => can_delete_entity(ctx, id),
 
+        (Bookmarks,            Read,            Number(id)) => can_bookmark_product(ctx, id),
         (Bookmarks,            _,               _)          => can_reads_products(ctx),
 
         (Stocks,               _,               _)          => can_access_storages_of_entity(ctx, Read, None),
 
         _ => Ok(false),
     }
+}
+
+/// A restricted product is bookmarked by the people who can read it.
+fn can_bookmark_product(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
+    Ok(can_reads_products(ctx)?
+        && (!db(chimitheque_db::product::product_is_restricted(ctx.db, id))?
+            || can_reads_restricted_products(ctx)?))
 }
 
 /// A restricted product is written by the people who can read it.
@@ -1234,9 +1242,13 @@ mod tests {
             (1, "entities", Delete, Number(1), false),
             (1, "entities", Delete, Number(3), false),
             (1, "entities", Delete, Number(4), false),
-            // Reading the products allows bookmarks.
+            // Reading the products allows bookmarks; of a restricted
+            // product, reading the restricted products too.
             (9, "bookmarks", read, Number(1), true),
             (6, "bookmarks", read, Number(1), false),
+            (9, "bookmarks", read, Number(3), false),
+            (10, "bookmarks", read, Number(3), true),
+            (2, "bookmarks", read, Number(3), true),
             // Reading storages allows the stocks.
             (5, "stocks", read, Number(1), true),
             (7, "stocks", read, Number(1), true),
