@@ -90,64 +90,65 @@ pub(crate) fn authorize(ctx: &Ctx, item: ProtectedItem, action: Action, id: Path
 
     match (item, action, id) {
         // item                action           id
-        (Products,             Create,          _)          => writes_products(ctx),
-        (Products,             Read,            _)          => reads_products(ctx),
-        (Products,             Update,          Number(id)) => update_product(ctx, id),
-        (Products,             Delete,          Number(id)) => delete_product(ctx, id),
+        (Products,             Create,          _)          => can_writes_products(ctx),
+        (Products,             Read,            _)          => can_reads_products(ctx),
+        (Products,             Update,          Number(id)) => can_update_product(ctx, id),
+        (Products,             Delete,          Number(id)) => can_delete_product(ctx, id),
 
-        (Storages,             Create,          _)          => storages(ctx, Create, None),
-        (Storages,             Read,            NoId)       => storages(ctx, Read, None),
-        (Storages | Borrows,   Read,            Number(id)) => storage(ctx, Read, id),
-        (Storages,             Update | Delete, Number(id)) => storage(ctx, action, id),
+        (Storages,             Create,          _)          => can_access_storages_of_entity(ctx, Create, None),
+        (Storages,             Read,            NoId)       => can_access_storages_of_entity(ctx, Read, None),
+        (Storages | Borrows,   Read,            Number(id)) => can_access_storage(ctx, Read, id),
+        (Storages,             Update | Delete, Number(id)) => can_access_storage(ctx, action, id),
 
         (StoreLocations,       Create,          _)          => manages(ctx, None),
-        (StoreLocations,       Read,            NoId)       => storages(ctx, Read, None),
-        (StoreLocations,       Read,            Number(id)) => read_store_location(ctx, id),
-        (StoreLocations,       Update,          Number(id)) => update_store_location(ctx, id),
-        (StoreLocations,       Delete,          Number(id)) => delete_store_location(ctx, id),
+        (StoreLocations,       Read,            NoId)       => can_access_storages_of_entity(ctx, Read, None),
+        (StoreLocations,       Read,            Number(id)) => can_read_store_location(ctx, id),
+        (StoreLocations,       Update,          Number(id)) => can_update_store_location(ctx, id),
+        (StoreLocations,       Delete,          Number(id)) => can_delete_store_location(ctx, id),
 
         (People,               Create,          _)          => manages(ctx, None),
         (People,               Read,            NoId)       => belongs(ctx, None),
-        (People,               Read,            Number(id)) => read_person(ctx, id),
-        (People,               Update,          Number(id)) => update_person(ctx, id),
-        (People,               Delete,          Number(id)) => delete_person(ctx, id),
+        (People,               Read,            Number(id)) => can_read_person(ctx, id),
+        (People,               Update,          Number(id)) => can_update_person(ctx, id),
+        (People,               Delete,          Number(id)) => can_delete_person(ctx, id),
 
         (Entities,             Create,          _)          => is_admin(ctx, ctx.person_id),
         (Entities,             Read,            NoId)       => belongs(ctx, None),
         (Entities,             Read,            Number(id)) => belongs(ctx, Some(id)),
         (Entities,             Update,          _)          => is_admin(ctx, ctx.person_id),
-        (Entities,             Delete,          Number(id)) => delete_entity(ctx, id),
+        (Entities,             Delete,          Number(id)) => can_delete_entity(ctx, id),
 
-        (Bookmarks,            _,               _)          => reads_products(ctx),
+        (Bookmarks,            _,               _)          => can_reads_products(ctx),
 
-        (Stocks,               _,               _)          => storages(ctx, Read, None),
+        (Stocks,               _,               _)          => can_access_storages_of_entity(ctx, Read, None),
 
         _ => Ok(false),
     }
 }
 
 /// A restricted product is written by the people who can read it.
-fn update_product(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
-    Ok(writes_products(ctx)?
+fn can_update_product(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
+    Ok(can_writes_products(ctx)?
         && (!db(chimitheque_db::product::product_is_restricted(ctx.db, id))?
-            || reads_restricted_products(ctx)?))
+            || can_reads_restricted_products(ctx)?))
 }
 
 /// A product with storages, archived and history ones included, can not be
 /// deleted.
-fn delete_product(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
-    Ok(update_product(ctx, id)? && !db(chimitheque_db::product::product_has_storages(ctx.db, id))?)
+fn can_delete_product(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
+    Ok(can_update_product(ctx, id)?
+        && !db(chimitheque_db::product::product_has_storages(ctx.db, id))?)
 }
 
 /// The storage, in the entity of its store location. An unknown storage is in
 /// no entity: the admin only. A storage of a restricted product, for any
 /// action (borrowing included), needs to read the restricted products too.
-fn storage(ctx: &Ctx, action: Action, id: u64) -> Result<bool, AppError> {
+fn can_access_storage(ctx: &Ctx, action: Action, id: u64) -> Result<bool, AppError> {
     match db(chimitheque_db::storage::storage_entity_id(ctx.db, id))? {
-        Some(entity_id) => Ok(storages(ctx, action, Some(entity_id))?
+        Some(entity_id) => Ok(can_access_storages_of_entity(ctx, action, Some(entity_id))?
             && (!db(chimitheque_db::storage::storage_product_is_restricted(
                 ctx.db, id,
-            ))? || reads_restricted_products(ctx)?)),
+            ))? || can_reads_restricted_products(ctx)?)),
         None => is_admin(ctx, ctx.person_id),
     }
 }
@@ -161,16 +162,16 @@ fn store_location_entity(ctx: &Ctx, id: u64) -> Result<Option<u64>, AppError> {
 
 /// Read with the storages of its entity. An unknown store location: the admin
 /// only.
-fn read_store_location(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
+fn can_read_store_location(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
     match store_location_entity(ctx, id)? {
-        Some(entity_id) => storages(ctx, Action::Read, Some(entity_id)),
+        Some(entity_id) => can_access_storages_of_entity(ctx, Action::Read, Some(entity_id)),
         None => is_admin(ctx, ctx.person_id),
     }
 }
 
 /// Written by the managers of its entity. An unknown store location: the admin
 /// only.
-fn update_store_location(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
+fn can_update_store_location(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
     match store_location_entity(ctx, id)? {
         Some(entity_id) => manages(ctx, Some(entity_id)),
         None => is_admin(ctx, ctx.person_id),
@@ -178,8 +179,8 @@ fn update_store_location(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
 }
 
 /// A store location with children or storages can not be deleted.
-fn delete_store_location(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
-    Ok(update_store_location(ctx, id)?
+fn can_delete_store_location(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
+    Ok(can_update_store_location(ctx, id)?
         && !db(chimitheque_db::storelocation::store_location_has_children(
             ctx.db, id,
         ))?
@@ -190,7 +191,7 @@ fn delete_store_location(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
 
 /// Reading a person: by the people of their entities; a person with no entity
 /// by the admins and the managers.
-fn read_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
+fn can_read_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
     let Some(entity_ids) = person_entity_ids(ctx, id)? else {
         return Ok(false);
     };
@@ -208,7 +209,7 @@ fn read_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
 /// Updating a person: not yourself, nor an admin; by an admin, or by a manager
 /// of one of their entities (any manager for a person with no entity), except
 /// another manager.
-fn update_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
+fn can_update_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
     let Some(entity_ids) = person_entity_ids(ctx, id)? else {
         return Ok(false);
     };
@@ -233,7 +234,7 @@ fn update_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
 }
 
 /// Deleting a person: by an admin, not yourself, a manager or an admin.
-fn delete_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
+fn can_delete_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
     Ok(id != ctx.person_id
         && is_admin(ctx, ctx.person_id)?
         && !is_manager(ctx, id)?
@@ -241,7 +242,7 @@ fn delete_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
 }
 
 /// Deleting an entity: by an admin, without members or store locations.
-fn delete_entity(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
+fn can_delete_entity(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
     Ok(is_admin(ctx, ctx.person_id)?
         && !db(chimitheque_db::entity::entity_has_members(ctx.db, id))?
         && !db(chimitheque_db::entity::entity_has_store_locations(
@@ -264,7 +265,11 @@ fn person_entity_ids(ctx: &Ctx, id: u64) -> Result<Option<Vec<u64>>, AppError> {
 
 /// Whether the requester can read, or write for another action, the storages
 /// of the entity, or of any entity for `None`.
-fn storages(ctx: &Ctx, action: Action, entity_id: Option<u64>) -> Result<bool, AppError> {
+fn can_access_storages_of_entity(
+    ctx: &Ctx,
+    action: Action,
+    entity_id: Option<u64>,
+) -> Result<bool, AppError> {
     db(chimitheque_db::permission::person_can_access_storages(
         ctx.db,
         ctx.person_id,
@@ -294,7 +299,7 @@ fn belongs(ctx: &Ctx, entity_id: Option<u64>) -> Result<bool, AppError> {
 }
 
 /// Whether the requester can read the products.
-fn reads_products(ctx: &Ctx) -> Result<bool, AppError> {
+fn can_reads_products(ctx: &Ctx) -> Result<bool, AppError> {
     db(chimitheque_db::permission::person_can_read_products(
         ctx.db,
         ctx.person_id,
@@ -302,7 +307,7 @@ fn reads_products(ctx: &Ctx) -> Result<bool, AppError> {
 }
 
 /// Whether the requester can write the products.
-fn writes_products(ctx: &Ctx) -> Result<bool, AppError> {
+fn can_writes_products(ctx: &Ctx) -> Result<bool, AppError> {
     db(chimitheque_db::permission::person_can_write_products(
         ctx.db,
         ctx.person_id,
@@ -310,7 +315,7 @@ fn writes_products(ctx: &Ctx) -> Result<bool, AppError> {
 }
 
 /// Whether the requester can read the restricted products.
-fn reads_restricted_products(ctx: &Ctx) -> Result<bool, AppError> {
+fn can_reads_restricted_products(ctx: &Ctx) -> Result<bool, AppError> {
     db(chimitheque_db::permission::person_can_read_restricted_products(ctx.db, ctx.person_id))
 }
 
