@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, State},
     http::HeaderMap,
 };
+use chimitheque_db::reference::Reference;
 use chimitheque_types::storelocation::StoreLocation;
 use serde::{Deserialize, Serialize};
 use tracing::info;
@@ -134,7 +135,9 @@ pub async fn create_update_store_location(
     {
         refuse_unless_manages_entity(&db_connection, chimitheque_person_id, entity_id)?;
     }
-    // A store location stays in its entity, with a parent of the same entity.
+    // A store location stays in its entity, with a parent of the same entity:
+    // an entity the person manages, checked above for a new store location and
+    // by the rules for an update.
     let entity_id_of = |store_location_id| {
         chimitheque_db::storelocation::store_location_entity_id(&db_connection, store_location_id)
             .map_err(|err| AppError::Database(err.to_string()))
@@ -151,12 +154,6 @@ pub async fn create_update_store_location(
         Some(parent_id) => entity_id_of(parent_id)?,
         None => None,
     };
-
-    // Under a parent of an entity the person manages too: the parent exists,
-    // checked with the references.
-    if let Some(parent_entity_id) = parent_entity_id {
-        refuse_unless_manages_entity(&db_connection, chimitheque_person_id, parent_entity_id)?;
-    }
 
     check_store_location_entity(
         stored_entity_id,
@@ -206,6 +203,10 @@ pub async fn delete_store_location(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    refuse_missing_references(
+        &db_connection,
+        &[Reference::new("store_location", "store_location", Some(id))],
+    )?;
     refuse_if(
         chimitheque_db::storelocation::store_location_has_storages(&db_connection, id),
         "the store location still has storages",
