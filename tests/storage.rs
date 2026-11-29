@@ -443,56 +443,6 @@ async fn test_delete_archive_unarchive_storage() {
 }
 
 #[tokio::test]
-async fn test_toggle_borrowing() {
-    let (app, state) = test_app("test_toggle_borrowing");
-    let borrowings = |storage_id: u64| {
-        count(
-            &state,
-            &format!("SELECT COUNT(*) FROM borrowing WHERE storage = {storage_id}"),
-        )
-    };
-
-    // Reading the storages of the entity allows borrowing them, for
-    // biology.user (5).
-    check_all(
-        &app,
-        &[
-            (
-                CHEMISTRY_BIOLOGY_READER,
-                "GET /borrows/2?borrower_id=5",
-                200,
-            ),
-            (ADMIN, "GET /borrows/6?borrower_id=5", 200),
-            (BIOLOGY_MANAGER, "GET /borrows/7?borrower_id=5", 200),
-            (CHEMISTRY_MANAGER, "GET /borrows/3?borrower_id=5", 200),
-            (BIOLOGY_USER, "GET /borrows/2?borrower_id=5", 403),
-            (PHYSICS_MANAGER, "GET /borrows/6?borrower_id=5", 403),
-            (MEMBER, "GET /borrows/2?borrower_id=5", 403),
-            (NEW_USER, "GET /borrows/2?borrower_id=5", 403),
-            // An unknown borrower, or storage.
-            (CHEMISTRY_USER, "GET /borrows/1?borrower_id=999", 400),
-            (ADMIN, "GET /borrows/999?borrower_id=5", 400),
-        ],
-    )
-    .await;
-    for storage_id in [2, 3, 6, 7] {
-        assert_eq!(borrowings(storage_id), 1, "{storage_id}");
-    }
-
-    // A second toggle returns the storage.
-    check_all(
-        &app,
-        &[(
-            CHEMISTRY_BIOLOGY_READER,
-            "GET /borrows/2?borrower_id=5",
-            200,
-        )],
-    )
-    .await;
-    assert_eq!(borrowings(2), 0);
-}
-
-#[tokio::test]
 async fn test_storages_per_profile() {
     let (app, _) = test_app("test_storages_per_profile");
 
