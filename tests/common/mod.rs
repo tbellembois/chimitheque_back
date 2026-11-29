@@ -130,6 +130,22 @@ pub fn count(state: &AppState, sql: &str) -> i64 {
         .unwrap()
 }
 
+/// Returns the id selected by the query, e.g. of a base data row by its label.
+pub fn id_of(state: &AppState, sql: &str) -> u64 {
+    state
+        .db_connection_pool
+        .get()
+        .unwrap()
+        .query_row(sql, [], |row| row.get(0))
+        .unwrap()
+}
+
+/// A unit, as a client sends it: its type is read from the database by the
+/// handlers, whatever the body says.
+pub fn unit(unit_id: u64, unit_type: &str) -> serde_json::Value {
+    serde_json::json!({"unit_id": unit_id, "unit_label": "x", "unit_multiplier": 1.0, "unit_type": unit_type, "unit": null})
+}
+
 /// Sends the request, written as "METHOD /uri", as the person, and checks the
 /// status of the response. Returns its body.
 pub async fn check(

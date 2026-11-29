@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, State},
     http::HeaderMap,
 };
+use chimitheque_db::reference::Reference;
 use chimitheque_types::{person::Person, product::Product};
 use serde::{Deserialize, Serialize};
 use tracing::info;
@@ -167,6 +168,10 @@ pub async fn delete_product(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    refuse_missing_references(
+        &db_connection,
+        &[Reference::new("product", "product", Some(id))],
+    )?;
     refuse_if(
         chimitheque_db::product::product_has_storages(&db_connection, id),
         "the product still has storages",

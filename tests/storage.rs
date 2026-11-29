@@ -12,7 +12,7 @@ use chimitheque_db::test_utils::profiles::*;
 use chimitheque_types::{storage::Storage, unit::Unit};
 use common::{
     MEMBER, PROFILES, RPRODUCTS_READER, check, check_all, count, execute_batch, ids, listing, send,
-    test_app, test_state,
+    test_app, test_state, unit,
 };
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
@@ -86,10 +86,6 @@ fn storage_of(product_id: u64, store_location_id: u64) -> Value {
         ..Default::default()
     });
     serde_json::to_value(storage).unwrap()
-}
-
-fn unit(unit_id: u64, unit_type: &str) -> Value {
-    json!({"unit_id": unit_id, "unit_label": "x", "unit_multiplier": 1.0, "unit_type": unit_type, "unit": null})
 }
 
 /// The sorted ids and the total of the storages listing.
@@ -405,6 +401,13 @@ async fn test_delete_archive_unarchive_storage() {
             (ADMIN, "DELETE /storages/4", 400),
             (ADMIN, "DELETE /storages/4/archive", 400),
             (ADMIN, "PUT /storages/4/unarchive", 400),
+            // An unknown storage: refused, by the rules but for the admin.
+            (CHEMISTRY_USER, "DELETE /storages/999", 403),
+            (CHEMISTRY_USER, "DELETE /storages/999/archive", 403),
+            (CHEMISTRY_USER, "PUT /storages/999/unarchive", 403),
+            (ADMIN, "DELETE /storages/999", 400),
+            (ADMIN, "DELETE /storages/999/archive", 400),
+            (ADMIN, "PUT /storages/999/unarchive", 400),
             // Deleted, with its history row 4 for storage 2.
             (BIOLOGY_MANAGER, "DELETE /storages/7", 200),
             (ADMIN, "DELETE /storages/2", 200),

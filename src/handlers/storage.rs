@@ -4,6 +4,7 @@ use axum::{
     http::HeaderMap,
 };
 use axum_extra::extract::Query;
+use chimitheque_db::reference::Reference;
 use chimitheque_types::{person::Person, storage::Storage};
 use serde::{Deserialize, Serialize};
 use tracing::info;
@@ -224,6 +225,11 @@ pub async fn delete_storage(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    refuse_missing_references(
+        &db_connection,
+        &[Reference::new("storage", "storage", Some(id))],
+    )?;
+
     // A history row, an earlier version of a storage, can not be changed.
     refuse_if(
         chimitheque_db::storage::storage_is_history(&db_connection, id),
@@ -274,6 +280,11 @@ pub async fn archive_storage(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    refuse_missing_references(
+        &db_connection,
+        &[Reference::new("storage", "storage", Some(id))],
+    )?;
+
     // A history row, an earlier version of a storage, can not be changed.
     refuse_if(
         chimitheque_db::storage::storage_is_history(&db_connection, id),
@@ -295,6 +306,11 @@ pub async fn unarchive_storage(
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
+
+    refuse_missing_references(
+        &db_connection,
+        &[Reference::new("storage", "storage", Some(id))],
+    )?;
 
     // A history row, an earlier version of a storage, can not be changed.
     refuse_if(

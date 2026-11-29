@@ -6,6 +6,7 @@
 - tests of private functions stay in the test module of their file, using src/test_utils.rs
 - test should use a unique database name per test, and never setting BYPASS_AUTH
 - expected error codes are 403 when the rules refuse, 400 for invalid data or an unknown reference, 500 never expected
+- exception: a JSON body that can not be read into the handler type (e.g. an unknown enum value, a missing required field) is rejected by axum before the handler, with 422
 - do not tests the _old handlers
 - tests should be performed with 1 admin, manager(s) and users
 - for users we should test every possible user permission

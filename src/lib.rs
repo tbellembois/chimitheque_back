@@ -87,7 +87,7 @@ use opentelemetry_sdk::{Resource, trace as sdktrace};
 use r2d2::{self};
 use r2d2_sqlite::SqliteConnectionManager;
 use regex::Regex;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, config::DbConfig};
 use serde::Deserialize;
 use std::{env, num::NonZeroU32, sync::Arc};
 use tokio::net::TcpListener;
@@ -660,6 +660,12 @@ pub fn connection_init(conn: &mut Connection, wal: bool) -> Result<(), rusqlite:
     // Set busy_timeout FIRST so concurrent connection inits wait cleanly.
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
 
+    // Reject the double-quoted strings: SQLite would read an unknown
+    // double-quoted column, e.g. of a table missing from a query, as a string,
+    // and silently return no row instead of an error.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
+
     // Load SQLite extensions directory.
     let sql_extension_dir = env::var("SQLITE_EXTENSION_DIR")
         .expect("Missing SQLITE_EXTENSION_DIR environment variable.");
@@ -1155,6 +1161,14 @@ mod tests {
             .query_row("SELECT 'H350' REGEXP '^H[0-9]+$'", [], |row| row.get(0))
             .unwrap();
         assert!(matches);
+
+        // A double-quoted unknown column is an error, not a string.
+        assert!(
+            db_connection
+                .query_row(r#"SELECT 1 WHERE "no_such_column" = 1"#, [], |row| row
+                    .get::<_, i64>(0))
+                .is_err()
+        );
 
         // An in-memory database keeps its journal mode, and refuses WAL.
         let journal_mode: String = db_connection
