@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, State},
     http::HeaderMap,
 };
+use chimitheque_db::reference::Reference;
 use chimitheque_types::{entity::Entity, stock::Stock};
 use serde::{Deserialize, Serialize};
 use tracing::info;
@@ -124,6 +125,19 @@ pub async fn create_update_entity(
         &chimitheque_db::entity::entity_references(&entity),
     )?;
 
+    // An admin has no entity: they can not be a manager.
+    for person_id in entity
+        .managers
+        .iter()
+        .flatten()
+        .filter_map(|manager| manager.person_id)
+    {
+        refuse_if(
+            chimitheque_db::person::is_person_admin(&db_connection, person_id),
+            "an admin can not be the manager of an entity",
+        )?;
+    }
+
     let mayerr_entity_id = chimitheque_db::entity::create_update_entity(&mut db_connection, entity);
 
     match mayerr_entity_id {
@@ -142,14 +156,12 @@ pub async fn delete_entity(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
-    refuse_if(
-        chimitheque_db::entity::entity_has_members(&db_connection, id),
-        "the entity still has members",
+    refuse_missing_references(
+        &db_connection,
+        &[Reference::new("entity", "entity", Some(id))],
     )?;
-    refuse_if(
-        chimitheque_db::entity::entity_has_store_locations(&db_connection, id),
-        "the entity still has store locations",
-    )?;
+    // Without members or store locations: checked by the rules, see
+    // `can_delete_entity`.
 
     match chimitheque_db::entity::delete_entity(&mut db_connection, id) {
         Ok(()) => Ok(()),

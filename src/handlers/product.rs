@@ -13,10 +13,7 @@ use crate::{
     authorization::refuse_unless_can_write_product,
     axumrequestfilter::AxumRequestFilter,
     errors::AppError,
-    utils::{
-        get_chimitheque_person_id_from_headers, get_unit_types, refuse_if,
-        refuse_missing_references,
-    },
+    utils::{get_chimitheque_person_id_from_headers, get_unit_types, refuse_missing_references},
 };
 
 pub async fn get_products(
@@ -172,10 +169,7 @@ pub async fn delete_product(
         &db_connection,
         &[Reference::new("product", "product", Some(id))],
     )?;
-    refuse_if(
-        chimitheque_db::product::product_has_storages(&db_connection, id),
-        "the product still has storages",
-    )?;
+    // Without storages: checked by the rules, see `can_delete_product`.
 
     match chimitheque_db::product::delete_product(&mut db_connection, id) {
         Ok(()) => Ok(()),

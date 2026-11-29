@@ -207,14 +207,8 @@ pub async fn delete_store_location(
         &db_connection,
         &[Reference::new("store_location", "store_location", Some(id))],
     )?;
-    refuse_if(
-        chimitheque_db::storelocation::store_location_has_storages(&db_connection, id),
-        "the store location still has storages",
-    )?;
-    refuse_if(
-        chimitheque_db::storelocation::store_location_has_children(&db_connection, id),
-        "the store location still has child store locations",
-    )?;
+    // Without storages or children: checked by the rules, see
+    // `can_delete_store_location`.
 
     match chimitheque_db::storelocation::delete_store_location(&db_connection, id) {
         Ok(()) => Ok(()),
