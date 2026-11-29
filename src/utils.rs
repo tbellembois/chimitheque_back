@@ -25,6 +25,24 @@ pub(crate) fn get_unit_types(
         .collect())
 }
 
+/// Returns the id of a saved item from the request path, `0` for a create
+/// (`POST /items`): `None` for a create, the path id for an update.
+///
+/// Refuses a body id on a create, which would update that item without the
+/// update rules, and a body id that is not the one of the path.
+pub(crate) fn saved_item_id(path_id: u64, body_id: Option<u64>) -> Result<Option<u64>, AppError> {
+    match (path_id, body_id) {
+        (0, None) => Ok(None),
+        (0, Some(_)) => Err(AppError::InputValidation(
+            "an item to create can not have an id".to_string(),
+        )),
+        (path_id, Some(body_id)) if body_id != path_id => Err(AppError::InputValidation(format!(
+            "the id of the body ({body_id}) is not the one of the path ({path_id})"
+        ))),
+        (path_id, _) => Ok(Some(path_id)),
+    }
+}
+
 /// Refuses a request the database would reject: returns
 /// `AppError::InputValidation(message)` when `check` is true, or
 /// `AppError::Database` when the check itself failed.
@@ -93,6 +111,25 @@ mod tests {
         assert_eq!(unit_types.get(&14), Some(&UnitType::Temperature));
         assert_eq!(unit_types.get(&21), Some(&UnitType::Concentration));
         assert_eq!(unit_types.get(&24), Some(&UnitType::MolecularWeight));
+    }
+
+    #[test]
+    fn test_saved_item_id() {
+        // A create, and an update with or without the id in the body.
+        assert_eq!(saved_item_id(0, None).unwrap(), None);
+        assert_eq!(saved_item_id(5, None).unwrap(), Some(5));
+        assert_eq!(saved_item_id(5, Some(5)).unwrap(), Some(5));
+
+        // A create with an id, or an update of another item.
+        for (path_id, body_id) in [(0, Some(5)), (5, Some(6))] {
+            assert!(
+                matches!(
+                    saved_item_id(path_id, body_id),
+                    Err(AppError::InputValidation(_))
+                ),
+                "{path_id} {body_id:?}"
+            );
+        }
     }
 
     #[test]

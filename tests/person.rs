@@ -398,22 +398,6 @@ async fn test_create_person_content() {
     let bob = id_of_email(&state, "bob@example.com");
     assert_eq!(grants(&state, bob), owned(&[W_STORAGES_CHEMISTRY]));
 
-    // The permissions on the storages of an entity the person is not a
-    // member of are dropped, and all of them without an entity.
-    let body = person(
-        "carol@example.com",
-        &[CHEMISTRY],
-        &[R_STORAGES_BIOLOGY, W_PRODUCTS],
-    );
-    check(&app, ADMIN, "POST /people", Some(body), 200).await;
-    let carol = id_of_email(&state, "carol@example.com");
-    assert_eq!(grants(&state, carol), owned(&[W_PRODUCTS]));
-    let body = person("dave@example.com", &[], &[W_PRODUCTS]);
-    check(&app, ADMIN, "POST /people", Some(body), 200).await;
-    let dave = id_of_email(&state, "dave@example.com");
-    assert_eq!(memberships(&state, dave), [0u64; 0]);
-    assert_eq!(grants(&state, dave), []);
-
     // An entity given twice: one membership.
     let body = person("erin@example.com", &[CHEMISTRY, CHEMISTRY], &[]);
     check(&app, ADMIN, "POST /people", Some(body), 200).await;
@@ -478,6 +462,34 @@ async fn test_create_person_invalid_data() {
         ),
         // Managers are set on the entities.
         ("managed entities", managed),
+        // The permissions outside the entities of the person.
+        (
+            "storages of an entity the person is not a member of",
+            person(
+                "alice@example.com",
+                &[CHEMISTRY],
+                &[R_STORAGES_BIOLOGY, W_PRODUCTS],
+            ),
+        ),
+        (
+            "a permission without entity",
+            person("alice@example.com", &[], &[W_PRODUCTS]),
+        ),
+        // The memberships and the permissions are required.
+        (
+            "no entities",
+            json!({"person_email": "alice@example.com", "permissions": []}),
+        ),
+        (
+            "no permissions",
+            json!({"person_email": "alice@example.com", "entities": []}),
+        ),
+        // An id, which would update the admin.
+        ("an id", {
+            let mut body = person("alice@example.com", &[], &[]);
+            body["person_id"] = json!(ADMIN);
+            body
+        }),
     ] {
         // Printed with the output of the test when it fails.
         println!("{case}");
@@ -490,8 +502,12 @@ async fn test_create_person_invalid_data() {
     body["permissions"][0]["permission_name"] = json!("x");
     check(&app, ADMIN, "POST /people", Some(body), 422).await;
 
-    // Nothing written.
+    // Nothing written: the admin unchanged.
     assert_eq!(all_people(&state), before);
+    assert_eq!(
+        email(&state, ADMIN).as_deref(),
+        Some("admin@chimitheque.fr")
+    );
 }
 
 #[tokio::test]
@@ -631,29 +647,41 @@ async fn test_update_person_checks() {
             person("chemistry.user@example.com", &[CHEMISTRY], &[]),
             400,
         ),
-        // Removed from their entity, by the admin: no permission any more.
+        // Removed from their entity, by the admin: with their permissions
+        // there, not without.
+        (
+            "removed from the entity, with its permissions",
+            ADMIN,
+            CHEMISTRY_USER,
+            person("chemistry.user@example.com", &[], &[W_STORAGES_CHEMISTRY]),
+            400,
+        ),
         (
             "removed from the entity",
             ADMIN,
             CHEMISTRY_USER,
-            person("chemistry.user@example.com", &[], &[W_STORAGES_CHEMISTRY]),
+            person("chemistry.user@example.com", &[], &[]),
             200,
         ),
-        // Saved without their entities and permissions, by a manager or
-        // the admin: they keep them.
+        // Without their entities and permissions, or with the id of another
+        // person.
         (
             "without entities and permissions",
             CHEMISTRY_MANAGER,
             CHEMISTRY_BIOLOGY_READER,
             json!({"person_email": "chemistry.biology.reader@example.com"}),
-            200,
+            400,
         ),
         (
-            "without entities and permissions",
+            "the id of another person",
             ADMIN,
             PRODUCT_EDITOR,
-            json!({"person_email": "product.editor@example.com"}),
-            200,
+            {
+                let mut body = person("product.editor@example.com", &[CHEMISTRY], &[]);
+                body["person_id"] = json!(CHEMISTRY_USER);
+                body
+            },
+            400,
         ),
         // A new email.
         (

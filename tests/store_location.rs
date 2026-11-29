@@ -385,6 +385,12 @@ async fn test_create_store_location_invalid_data() {
             "unknown parent",
             store_location("Drawer", Some(CHEMISTRY), Some(999)),
         ),
+        // An id, which would update the Freezer.
+        ("an id", {
+            let mut body = store_location("Drawer", Some(BIOLOGY), Some(ROOM_201));
+            body["store_location_id"] = json!(FREEZER);
+            body
+        }),
         ("invalid color", {
             let mut body = store_location("Drawer", Some(CHEMISTRY), None);
             body["store_location_color"] = json!("red");
@@ -404,6 +410,7 @@ async fn test_create_store_location_invalid_data() {
 
     // Nothing written.
     assert_eq!(all_store_locations(&state), before);
+    assert_eq!(stored(&state, FREEZER).unwrap().name, "Freezer");
 }
 
 #[tokio::test]
@@ -517,6 +524,18 @@ async fn test_update_store_location() {
         let request = format!("PUT /store_locations/{store_location_id}");
         check(&app, person_id, &request, Some(body), status).await;
     }
+
+    // The id of another store location in the body.
+    let mut body = store_location("x", Some(CHEMISTRY), Some(CABINET_CA));
+    body["store_location_id"] = json!(FRIDGE);
+    check(
+        &app,
+        CHEMISTRY_MANAGER,
+        "PUT /store_locations/3",
+        Some(body),
+        400,
+    )
+    .await;
 
     // The three allowed are renamed, with their full path and the ones of
     // their descendants; the others are unchanged.

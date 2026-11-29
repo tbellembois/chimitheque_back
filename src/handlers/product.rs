@@ -13,7 +13,10 @@ use crate::{
     authorization::refuse_unless_can_write_product,
     axumrequestfilter::AxumRequestFilter,
     errors::AppError,
-    utils::{get_chimitheque_person_id_from_headers, get_unit_types, refuse_missing_references},
+    utils::{
+        get_chimitheque_person_id_from_headers, get_unit_types, refuse_missing_references,
+        saved_item_id,
+    },
 };
 
 pub async fn get_products(
@@ -135,10 +138,8 @@ pub async fn create_update_product(
         ..Default::default()
     };
 
-    // update?
-    if path_params.id > 0 {
-        product.product_id = Some(path_params.id);
-    }
+    // update? The id of the path.
+    product.product_id = saved_item_id(path_params.id, product.product_id)?;
 
     refuse_missing_references(
         &db_connection,

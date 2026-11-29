@@ -362,25 +362,32 @@ pub(crate) struct Requester {
 /// A permission, without its person.
 type Grant = (PermissionName, PermissionItem, Option<u64>);
 
-/// Drops the permissions the saved person can not have any more: on the
-/// storages of an entity they are not a member of, and all of them without an
-/// entity. A person removed from an entity loses its permissions.
-pub(crate) fn drop_permissions_outside_entities(person: &mut Person) {
+/// Checks that the saved person has no permission outside their entities: on
+/// the storages of an entity they are not a member of, or any without an
+/// entity. A person removed from an entity must lose its permissions there.
+///
+/// # Errors
+///
+/// Returns the reason of a refusal.
+pub(crate) fn check_permissions_in_entities(person: &Person) -> Result<(), String> {
     let member_entity_ids = member_entity_ids(person);
-    if let Some(permissions) = &mut person.permissions {
+    for permission in person.permissions.iter().flatten() {
         if member_entity_ids.is_empty() {
-            permissions.clear();
+            return Err("a person with no entity can not have a permission".to_string());
         }
-        permissions.retain(|permission| {
-            permission
-                .permission_entity
-                .is_none_or(|entity_id| member_entity_ids.contains(&entity_id))
-        });
+        if let Some(entity_id) = permission.permission_entity
+            && !member_entity_ids.contains(&entity_id)
+        {
+            return Err(format!(
+                "a permission on the storages of entity {entity_id}, which the person is not a member of"
+            ));
+        }
     }
+    Ok(())
 }
 
 /// Checks that the requester may save the person, after
-/// [`drop_permissions_outside_entities`].
+/// [`check_permissions_in_entities`].
 ///
 /// - Managers are set on the entities, by an admin: the saved person can not
 ///   change them.
@@ -887,41 +894,35 @@ mod tests {
     }
 
     #[test]
-    fn test_drop_permissions_outside_entities() {
+    fn test_check_permissions_in_entities() {
         let all = vec![
             permission(Write, Storages, Some(1)),
             permission(Read, Storages, Some(2)),
             permission(Write, Products, None),
             permission(Read, RestrictedProducts, None),
         ];
-        let kept = |member_entity_ids: &[u64]| -> Vec<Grant> {
-            let mut person = person(member_entity_ids, all.clone());
-            drop_permissions_outside_entities(&mut person);
-            grants(&person.permissions.unwrap())
+        let products = vec![
+            permission(Write, Products, None),
+            permission(Read, RestrictedProducts, None),
+        ];
+        let check = |member_entity_ids: &[u64], permissions: &[Permission]| {
+            check_permissions_in_entities(&person(member_entity_ids, permissions.to_vec()))
         };
 
-        // The storages of the entities the person is a member of.
-        assert_eq!(kept(&[1, 2]), grants(&all));
-        assert_eq!(
-            kept(&[1]),
-            [
-                (Write, Storages, Some(1)),
-                (Write, Products, None),
-                (Read, RestrictedProducts, None)
-            ]
-        );
-        assert_eq!(
-            kept(&[3]),
-            [(Write, Products, None), (Read, RestrictedProducts, None)]
-        );
-        // None without an entity.
-        assert_eq!(kept(&[]), []);
-        let mut no_entity = Person {
-            permissions: Some(all.clone()),
+        // The storages of the entities the person is a member of, and the
+        // products for a person with an entity.
+        assert!(check(&[1, 2], &all).is_ok());
+        assert!(check(&[3], &products).is_ok());
+        assert!(check(&[], &[]).is_ok());
+
+        // The storages of another entity, or any permission without entity.
+        assert!(check(&[1], &all).is_err());
+        assert!(check(&[], &products).is_err());
+        let no_entity = Person {
+            permissions: Some(products),
             ..Default::default()
         };
-        drop_permissions_outside_entities(&mut no_entity);
-        assert_eq!(no_entity.permissions.unwrap().len(), 0);
+        assert!(check_permissions_in_entities(&no_entity).is_err());
     }
 
     #[test]

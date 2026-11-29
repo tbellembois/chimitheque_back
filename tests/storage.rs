@@ -229,6 +229,17 @@ async fn test_create_storage_copies() {
             .collect()
     };
 
+    // No storage at all.
+    let body = storage_of(SODIUM_CHLORIDE, SHELF);
+    check(
+        &app,
+        CHEMISTRY_USER,
+        "POST /storages?nb_items=0",
+        Some(body),
+        400,
+    )
+    .await;
+
     // Several copies at once, with their ids.
     let body = storage_of(SODIUM_CHLORIDE, SHELF);
     let ids = check(
@@ -308,6 +319,8 @@ async fn test_create_storage_invalid_data() {
                 json!({"supplier_id": 999, "supplier_label": "x", "match_exact_search": false}),
             )],
         ),
+        // An id, which would move storage 6 of Biology to the Shelf.
+        ("an id", vec![("storage_id", json!(6))]),
     ] {
         let mut body = storage_of(SODIUM_CHLORIDE, SHELF);
         for (path, value) in changes {
@@ -323,6 +336,7 @@ async fn test_create_storage_invalid_data() {
 
     // Nothing written.
     assert_eq!(all(), before);
+    assert_eq!(stored(&state, 6).unwrap().store_location, CABINET_CB);
 }
 
 #[tokio::test]
@@ -352,6 +366,11 @@ async fn test_update_storage() {
         let request = format!("PUT /storages/{storage_id}");
         check(&app, person_id, &request, Some(body), status).await;
     }
+
+    // The id of another storage in the body.
+    let mut body = storage_of(SODIUM_CHLORIDE, SHELF);
+    body["storage_id"] = json!(1);
+    check(&app, CHEMISTRY_USER, "PUT /storages/2", Some(body), 400).await;
 
     // An update writes one storage.
     let body = storage_of(SODIUM_CHLORIDE, SHELF);

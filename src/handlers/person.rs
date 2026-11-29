@@ -4,19 +4,19 @@ use axum::{
     http::HeaderMap,
 };
 use chimitheque_db::reference::Reference;
-use chimitheque_types::{entity::Entity, person::Person, requestfilter::RequestFilter};
+use chimitheque_types::{person::Person, requestfilter::RequestFilter};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use crate::{
     AppState,
-    authorization::{
-        Requester, StoredPerson, check_person_save, drop_permissions_outside_entities,
-    },
+    authorization::{Requester, StoredPerson, check_permissions_in_entities, check_person_save},
     axumrequestfilter::AxumRequestFilter,
     errors::AppError,
-    utils::{get_chimitheque_person_id_from_headers, refuse_if, refuse_missing_references},
+    utils::{
+        get_chimitheque_person_id_from_headers, refuse_if, refuse_missing_references, saved_item_id,
+    },
 };
 
 pub async fn get_connected_user(
@@ -150,9 +150,15 @@ pub async fn create_update_person(
         return Err(AppError::InputValidation(err.to_string()));
     }
 
-    // update?
-    if path_params.id > 0 {
-        person.person_id = Some(path_params.id);
+    // update? The id of the path.
+    person.person_id = saved_item_id(path_params.id, person.person_id)?;
+
+    // The memberships and the permissions are saved as given: an empty list
+    // removes them.
+    if person.entities.is_none() || person.permissions.is_none() {
+        return Err(AppError::InputValidation(
+            "entities and permissions are required".to_string(),
+        ));
     }
 
     refuse_if(
@@ -187,27 +193,9 @@ pub async fn create_update_person(
         None => StoredPerson::default(),
     };
 
-    // A person saved without their entities or permissions keeps them: an
-    // empty list removes them.
-    if person.entities.is_none() {
-        person.entities = Some(
-            stored
-                .member_entity_ids
-                .iter()
-                .map(|entity_id| Entity {
-                    entity_id: Some(*entity_id),
-                    ..Default::default()
-                })
-                .collect(),
-        );
-    }
-    if person.permissions.is_none() {
-        person.permissions = Some(stored.permissions.clone());
-    }
-
-    // A person removed from an entity loses its permissions.
-    drop_permissions_outside_entities(&mut person);
-
+    // No permission outside the entities of the person: a person removed from
+    // an entity loses its permissions there.
+    check_permissions_in_entities(&person).map_err(AppError::InputValidation)?;
     check_person_save(&requester, &stored, &person).map_err(AppError::InputValidation)?;
 
     let mayerr_person_id = chimitheque_db::person::create_update_person(&mut db_connection, person);

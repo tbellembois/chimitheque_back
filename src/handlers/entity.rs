@@ -12,7 +12,9 @@ use crate::{
     AppState,
     axumrequestfilter::AxumRequestFilter,
     errors::AppError,
-    utils::{get_chimitheque_person_id_from_headers, refuse_if, refuse_missing_references},
+    utils::{
+        get_chimitheque_person_id_from_headers, refuse_if, refuse_missing_references, saved_item_id,
+    },
 };
 
 pub async fn get_entities(
@@ -107,9 +109,14 @@ pub async fn create_update_entity(
         return Err(AppError::InputValidation(err.to_string()));
     }
 
-    // update?
-    if path_params.id > 0 {
-        entity.entity_id = Some(path_params.id);
+    // update? The id of the path.
+    entity.entity_id = saved_item_id(path_params.id, entity.entity_id)?;
+
+    // The managers are saved as given: an empty list removes them.
+    if entity.managers.is_none() {
+        return Err(AppError::InputValidation(
+            "managers are required".to_string(),
+        ));
     }
 
     refuse_if(

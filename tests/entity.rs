@@ -250,7 +250,7 @@ async fn test_create_entity_permissions() {
     // The admin only: not even a manager.
     for person_id in PROFILES {
         let status = if person_id == ADMIN { 200 } else { 403 };
-        let body = entity(&format!("Entity {person_id}"), None);
+        let body = entity(&format!("Entity {person_id}"), Some(&[]));
         check(&app, person_id, "POST /entities", Some(body), status).await;
     }
 
@@ -283,8 +283,14 @@ async fn test_create_entity_invalid_data() {
 
     // The data checks and the references, as (case, body).
     for (case, body) in [
-        ("empty name", entity("  ", None)),
-        ("existing name", entity("Chemistry", None)),
+        ("empty name", entity("  ", Some(&[]))),
+        ("existing name", entity("Chemistry", Some(&[]))),
+        ("no managers", entity("Botany", None)),
+        ("an id, which would update Biology", {
+            let mut body = entity("Botany", Some(&[]));
+            body["entity_id"] = json!(BIOLOGY);
+            body
+        }),
         ("unknown manager", entity("Botany", Some(&[999]))),
         ("admin as manager", entity("Botany", Some(&[ADMIN]))),
     ] {
@@ -322,8 +328,8 @@ async fn test_update_entity() {
             entity("x", Some(&[CHEMISTRY_MANAGER])),
             403,
         ),
-        (CHEMISTRY_USER, CHEMISTRY, entity("x", None), 403),
-        (NEW_USER, CHEMISTRY, entity("x", None), 403),
+        (CHEMISTRY_USER, CHEMISTRY, entity("x", Some(&[])), 403),
+        (NEW_USER, CHEMISTRY, entity("x", Some(&[])), 403),
         // The name of another entity, or an unknown manager.
         (
             ADMIN,
@@ -334,10 +340,20 @@ async fn test_update_entity() {
         (ADMIN, BIOLOGY, entity("Biology", Some(&[999])), 400),
         // An admin as manager: an admin has no entity.
         (ADMIN, GEOLOGY, entity("Geology", Some(&[ADMIN])), 400),
-        // Renamed without its managers: Biology keeps them.
-        (ADMIN, BIOLOGY, entity("Biology lab", None), 200),
+        // Without its managers, or with the id of another entity.
+        (ADMIN, BIOLOGY, entity("Biology lab", None), 400),
+        (
+            ADMIN,
+            BIOLOGY,
+            {
+                let mut body = entity("Biology lab", Some(&[BIOLOGY_MANAGER]));
+                body["entity_id"] = json!(PHYSICS);
+                body
+            },
+            400,
+        ),
         // An unknown entity.
-        (ADMIN, 999, entity("x", None), 400),
+        (ADMIN, 999, entity("x", Some(&[])), 400),
     ] {
         let request = format!("PUT /entities/{entity_id}");
         check(&app, person_id, &request, Some(body), status).await;
@@ -354,8 +370,8 @@ async fn test_update_entity() {
     assert_eq!(managers(&state, CHEMISTRY), [0u64; 0]);
     assert!(is_member(&state, CHEMISTRY_MANAGER, CHEMISTRY));
 
-    // Biology renamed, with its manager.
-    assert_eq!(stored(&state, BIOLOGY).unwrap().name, "Biology lab");
+    // Biology unchanged, and Physics not renamed again.
+    assert_eq!(stored(&state, BIOLOGY).unwrap().name, "Biology");
     assert_eq!(managers(&state, BIOLOGY), [BIOLOGY_MANAGER]);
 
     // Geology without manager, and the admin in no entity.

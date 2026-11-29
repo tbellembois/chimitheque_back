@@ -19,7 +19,7 @@ use crate::{
     errors::AppError,
     utils::{
         get_chimitheque_person_id_from_headers, get_unit_types, refuse_if,
-        refuse_missing_references,
+        refuse_missing_references, saved_item_id,
     },
 };
 
@@ -117,7 +117,7 @@ pub struct CreateUpdateStoragePathParameters {
 pub async fn create_update_storage(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(mut query_params): Query<CreateUpdateStorageQueryParameters>,
+    Query(query_params): Query<CreateUpdateStorageQueryParameters>,
     Path(path_params): Path<CreateUpdateStoragePathParameters>,
     Json(storage): Json<Storage>,
 ) -> Result<Json<Vec<u64>>, AppError> {
@@ -148,21 +148,22 @@ pub async fn create_update_storage(
         ..Default::default()
     };
 
-    // update?
-    if path_params.id > 0 {
-        storage.storage_id = Some(path_params.id);
+    // update? The id of the path.
+    storage.storage_id = saved_item_id(path_params.id, storage.storage_id)?;
+    if let Some(storage_id) = storage.storage_id {
         // A history row, an earlier version of a storage, can not be changed.
         refuse_if(
-            chimitheque_db::storage::storage_is_history(&db_connection, path_params.id),
+            chimitheque_db::storage::storage_is_history(&db_connection, storage_id),
             "a storage history row can not be changed",
         )?;
     }
 
-    // Ensure nb_items not zero.
+    // At least one storage, and one for an update.
     if query_params.nb_items == 0 {
-        query_params.nb_items = 1;
+        return Err(AppError::InputValidation(
+            "nb_items must be at least 1".to_string(),
+        ));
     }
-    // An update writes one storage.
     if path_params.id > 0 && query_params.nb_items > 1 {
         return Err(AppError::InputValidation(
             "nb_items must be 1 to update a storage".to_string(),

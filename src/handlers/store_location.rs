@@ -13,7 +13,9 @@ use crate::{
     authorization::refuse_unless_manages_entity,
     axumrequestfilter::AxumRequestFilter,
     errors::AppError,
-    utils::{get_chimitheque_person_id_from_headers, refuse_if, refuse_missing_references},
+    utils::{
+        get_chimitheque_person_id_from_headers, refuse_if, refuse_missing_references, saved_item_id,
+    },
 };
 
 pub async fn get_store_locations(
@@ -113,9 +115,8 @@ pub async fn create_update_store_location(
 
     // update? Set before validating: a store location can not be its own parent.
     let mut store_location = store_location.clone();
-    if path_params.id > 0 {
-        store_location.store_location_id = Some(path_params.id);
-    }
+    store_location.store_location_id =
+        saved_item_id(path_params.id, store_location.store_location_id)?;
 
     // Sanitize and validate the store location.
     if let Err(err) = store_location.sanitize_and_validate() {

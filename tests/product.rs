@@ -535,6 +535,8 @@ async fn test_create_product_invalid_data() {
             vec![("product_number_per_carton", json!(0))],
         ),
         ("empty name", vec![("name.name_label", json!("  "))]),
+        // An id, which would update Water.
+        ("an id", vec![("product_id", json!(WATER))]),
         (
             "molecular weight in a temperature unit",
             vec![
@@ -601,6 +603,7 @@ async fn test_create_product_invalid_data() {
 
     // Nothing written.
     assert_eq!(all_products(&state), before);
+    assert_eq!(stored(&state, WATER).unwrap().name, "WATER");
 }
 
 #[tokio::test]
@@ -628,6 +631,13 @@ async fn test_update_product() {
         let request = format!("PUT /products/{product_id}");
         check(&app, person_id, &request, Some(body), status).await;
     }
+
+    // The id of another product in the body.
+    let body = with(
+        product_named("UPDATED 3"),
+        vec![("product_id", json!(WATER))],
+    );
+    check(&app, PRODUCT_EDITOR, "PUT /products/3", Some(body), 400).await;
 
     // Restricting a product needs r on the rproducts too, or a manager.
     let restricted = |name: &str| {
