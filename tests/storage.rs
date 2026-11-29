@@ -689,7 +689,7 @@ fn acetone_requests() -> [(&'static str, Option<Value>, u16); 8] {
             Some(storage_of(ACETONE, CABINET_CA)),
             403,
         ),
-        ("GET /borrows/5?borrower_id=3", None, 403),
+        ("PUT /borrows/5?borrower_id=3", None, 403),
         ("DELETE /storages/5/archive", None, 403),
         ("PUT /storages/5/unarchive", None, 403),
         ("DELETE /storages/5", None, 403),

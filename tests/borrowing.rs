@@ -1,7 +1,7 @@
 //! The borrowing handler, tested through the routes as the profiles of the
 //! fixture: see `TESTS.md`.
 //!
-//! `GET /borrows/{storage}?borrower_id=…` lends a storage, or returns it when
+//! `PUT /borrows/{storage}?borrower_id=…` lends a storage, or returns it when
 //! it is borrowed.
 
 mod common;
@@ -39,27 +39,29 @@ async fn test_lend_storage_permissions() {
         &app,
         &[
             // Reading the storages of the entity is not enough.
-            (BIOLOGY_USER, "GET /borrows/2?borrower_id=3", 403),
-            (PHYSICS_MANAGER, "GET /borrows/6?borrower_id=5", 403),
-            (PRODUCT_EDITOR, "GET /borrows/2?borrower_id=3", 403),
-            (MEMBER, "GET /borrows/2?borrower_id=3", 403),
-            (RPRODUCTS_READER, "GET /borrows/2?borrower_id=3", 403),
-            (NEW_USER, "GET /borrows/2?borrower_id=3", 403),
+            (BIOLOGY_USER, "PUT /borrows/2?borrower_id=3", 403),
+            (PHYSICS_MANAGER, "PUT /borrows/6?borrower_id=5", 403),
+            (PRODUCT_EDITOR, "PUT /borrows/2?borrower_id=3", 403),
+            (MEMBER, "PUT /borrows/2?borrower_id=3", 403),
+            (RPRODUCTS_READER, "PUT /borrows/2?borrower_id=3", 403),
+            (NEW_USER, "PUT /borrows/2?borrower_id=3", 403),
             // The restricted Acetone, without r on the rproducts.
-            (CHEMISTRY_USER, "GET /borrows/5?borrower_id=8", 403),
+            (CHEMISTRY_USER, "PUT /borrows/5?borrower_id=8", 403),
+            // Not with GET any more.
+            (ADMIN, "GET /borrows/6?borrower_id=5", 403),
             // An unknown storage, an unknown or no borrower.
-            (ADMIN, "GET /borrows/999?borrower_id=5", 400),
-            (CHEMISTRY_USER, "GET /borrows/2?borrower_id=999", 400),
-            (CHEMISTRY_USER, "GET /borrows/2", 400),
+            (ADMIN, "PUT /borrows/999?borrower_id=5", 400),
+            (CHEMISTRY_USER, "PUT /borrows/2?borrower_id=999", 400),
+            (CHEMISTRY_USER, "PUT /borrows/2", 400),
             // The people who read the storages of the entity.
             (
                 CHEMISTRY_BIOLOGY_READER,
-                "GET /borrows/2?borrower_id=3",
+                "PUT /borrows/2?borrower_id=3",
                 200,
             ),
-            (ADMIN, "GET /borrows/6?borrower_id=5", 200),
-            (BIOLOGY_MANAGER, "GET /borrows/7?borrower_id=9", 200),
-            (CHEMISTRY_MANAGER, "GET /borrows/5?borrower_id=8", 200),
+            (ADMIN, "PUT /borrows/6?borrower_id=5", 200),
+            (BIOLOGY_MANAGER, "PUT /borrows/7?borrower_id=9", 200),
+            (CHEMISTRY_MANAGER, "PUT /borrows/5?borrower_id=8", 200),
         ],
     )
     .await;
@@ -86,13 +88,13 @@ async fn test_lend_storage_refused() {
         &app,
         &[
             // A history row, or an archived storage.
-            (CHEMISTRY_USER, "GET /borrows/4?borrower_id=8", 400),
-            (CHEMISTRY_USER, "GET /borrows/3?borrower_id=8", 400),
+            (CHEMISTRY_USER, "PUT /borrows/4?borrower_id=8", 400),
+            (CHEMISTRY_USER, "PUT /borrows/3?borrower_id=8", 400),
             // To a person who is not of the entity of the storage: of
             // another entity, with no entity, or managing another one.
-            (CHEMISTRY_USER, "GET /borrows/2?borrower_id=5", 400),
-            (CHEMISTRY_USER, "GET /borrows/2?borrower_id=6", 400),
-            (CHEMISTRY_USER, "GET /borrows/2?borrower_id=9", 400),
+            (CHEMISTRY_USER, "PUT /borrows/2?borrower_id=5", 400),
+            (CHEMISTRY_USER, "PUT /borrows/2?borrower_id=6", 400),
+            (CHEMISTRY_USER, "PUT /borrows/2?borrower_id=9", 400),
         ],
     )
     .await;
@@ -104,8 +106,8 @@ async fn test_lend_storage_refused() {
     check_all(
         &app,
         &[
-            (CHEMISTRY_USER, "GET /borrows/2?borrower_id=1", 200),
-            (BIOLOGY_USER, "GET /borrows/6?borrower_id=4", 200),
+            (CHEMISTRY_USER, "PUT /borrows/2?borrower_id=1", 200),
+            (BIOLOGY_USER, "PUT /borrows/6?borrower_id=4", 200),
         ],
     )
     .await;
@@ -126,13 +128,13 @@ async fn test_return_storage() {
             // Storage 1, lent by chemistry.manager to chemistry.user: not
             // returned by its borrower, nor by another lender, nor for
             // another borrower.
-            (CHEMISTRY_USER, "GET /borrows/1?borrower_id=3", 400),
+            (CHEMISTRY_USER, "PUT /borrows/1?borrower_id=3", 400),
             (
                 CHEMISTRY_BIOLOGY_READER,
-                "GET /borrows/1?borrower_id=3",
+                "PUT /borrows/1?borrower_id=3",
                 400,
             ),
-            (CHEMISTRY_MANAGER, "GET /borrows/1?borrower_id=8", 400),
+            (CHEMISTRY_MANAGER, "PUT /borrows/1?borrower_id=8", 400),
         ],
     )
     .await;
@@ -149,8 +151,8 @@ async fn test_return_storage() {
     check_all(
         &app,
         &[
-            (CHEMISTRY_MANAGER, "GET /borrows/1?borrower_id=3", 200),
-            (CHEMISTRY_USER, "GET /borrows/1?borrower_id=8", 200),
+            (CHEMISTRY_MANAGER, "PUT /borrows/1?borrower_id=3", 200),
+            (CHEMISTRY_USER, "PUT /borrows/1?borrower_id=8", 200),
         ],
     )
     .await;
@@ -162,7 +164,7 @@ async fn test_return_storage() {
     // A storage archived while lent is returned.
     check_all(
         &app,
-        &[(CHEMISTRY_USER, "GET /borrows/2?borrower_id=8", 200)],
+        &[(CHEMISTRY_USER, "PUT /borrows/2?borrower_id=8", 200)],
     )
     .await;
     execute_batch(
@@ -171,7 +173,7 @@ async fn test_return_storage() {
     );
     check_all(
         &app,
-        &[(CHEMISTRY_USER, "GET /borrows/2?borrower_id=8", 200)],
+        &[(CHEMISTRY_USER, "PUT /borrows/2?borrower_id=8", 200)],
     )
     .await;
     assert_eq!(borrowing(&state, 2), None);
@@ -187,12 +189,12 @@ async fn test_borrowing_comment() {
         &[
             (
                 ADMIN,
-                "GET /borrows/7?borrower_id=4&borrowing_comment=%20%20thesis%20",
+                "PUT /borrows/7?borrower_id=4&borrowing_comment=%20%20thesis%20",
                 200,
             ),
             (
                 ADMIN,
-                "GET /borrows/6?borrower_id=5&borrowing_comment=%20",
+                "PUT /borrows/6?borrower_id=5&borrowing_comment=%20",
                 200,
             ),
         ],

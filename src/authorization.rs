@@ -98,7 +98,8 @@ pub(crate) fn authorize(ctx: &Ctx, item: ProtectedItem, action: Action, id: Path
 
         (Storages,             Create,          _)          => can_access_storages_of_entity(ctx, Create, None),
         (Storages,             Read,            NoId)       => can_access_storages_of_entity(ctx, Read, None),
-        (Storages | Borrows,   Read,            Number(id)) => can_access_storage(ctx, Read, id),
+        (Storages,             Read,            Number(id)) => can_access_storage(ctx, Read, id),
+        (Borrows,              Update,          Number(id)) => can_access_storage(ctx, Read, id),
         (Storages,             Update | Delete, Number(id)) => can_access_storage(ctx, action, id),
 
         (StoreLocations,       Create,          _)          => manages(ctx, None),
@@ -119,8 +120,8 @@ pub(crate) fn authorize(ctx: &Ctx, item: ProtectedItem, action: Action, id: Path
         (Entities,             Update,          _)          => is_admin(ctx, ctx.person_id),
         (Entities,             Delete,          Number(id)) => can_delete_entity(ctx, id),
 
-        (Bookmarks,            Read,            Number(id)) => can_bookmark_product(ctx, id),
-        (Bookmarks,            _,               _)          => can_reads_products(ctx),
+        (Bookmarks,            Update,          Number(id)) => can_bookmark_product(ctx, id),
+        (Bookmarks,            Update,          NoId)       => can_reads_products(ctx),
 
         (Stocks,               _,               _)          => can_access_storages_of_entity(ctx, Read, None),
 
@@ -1153,22 +1154,23 @@ mod tests {
             (3, "storages", read, Number(11), false),
             (3, "storages", Update, Number(11), false),
             (3, "storages", Delete, Number(11), false),
-            (3, "borrows", read, Number(11), false),
+            (3, "borrows", Update, Number(11), false),
             (7, "storages", read, Number(11), false),
             (10, "storages", read, Number(11), true),
             (10, "storages", Update, Number(11), true),
             (10, "storages", Delete, Number(11), true),
-            (10, "borrows", read, Number(11), true),
+            (10, "borrows", Update, Number(11), true),
             (2, "storages", Delete, Number(11), true),
             (4, "storages", read, Number(11), false),
             // An id is required, and must be a number.
             (1, "storages", Update, NoId, false),
             (1, "storages", read, Text, false),
-            // Reading the storages allows toggling a borrowing.
-            (3, "borrows", read, Number(10), true),
-            (7, "borrows", read, Number(10), true),
-            (5, "borrows", read, Number(10), false),
-            (3, "borrows", read, NoId, false),
+            // Reading the storages allows toggling a borrowing, with PUT.
+            (3, "borrows", Update, Number(10), true),
+            (7, "borrows", Update, Number(10), true),
+            (5, "borrows", Update, Number(10), false),
+            (3, "borrows", Update, NoId, false),
+            (3, "borrows", read, Number(10), false),
             // Store locations: read with the storages of their entity, written
             // by its managers.
             (3, "store_locations", read, NoId, true),
@@ -1249,11 +1251,16 @@ mod tests {
             (1, "entities", Delete, Number(4), false),
             // Reading the products allows bookmarks; of a restricted
             // product, reading the restricted products too.
-            (9, "bookmarks", read, Number(1), true),
-            (6, "bookmarks", read, Number(1), false),
-            (9, "bookmarks", read, Number(3), false),
-            (10, "bookmarks", read, Number(3), true),
-            (2, "bookmarks", read, Number(3), true),
+            // Toggled with PUT; without id, the frontend asks whether the
+            // person can bookmark.
+            (9, "bookmarks", Update, Number(1), true),
+            (6, "bookmarks", Update, Number(1), false),
+            (9, "bookmarks", Update, Number(3), false),
+            (10, "bookmarks", Update, Number(3), true),
+            (2, "bookmarks", Update, Number(3), true),
+            (9, "bookmarks", Update, NoId, true),
+            (6, "bookmarks", Update, NoId, false),
+            (9, "bookmarks", read, Number(1), false),
             // Reading storages allows the stocks.
             (5, "stocks", read, Number(1), true),
             (7, "stocks", read, Number(1), true),
@@ -1261,7 +1268,7 @@ mod tests {
             (9, "stocks", read, Number(1), false),
             (6, "stocks", read, Number(1), false),
             // Not listed: refused.
-            (1, "bookmarks", Update, NoId, true),
+            (1, "bookmarks", Create, NoId, false),
             (1, "stocks", Delete, Number(1), true),
             (1, "people", Create, Number(1), true),
             (1, "entities", Delete, NoId, false),

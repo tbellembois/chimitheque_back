@@ -883,9 +883,10 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         .route("/products/producers", post(create_producer))
         .route("/products/suppliers", post(create_supplier))
         //
-        .route("/bookmarks/{id}", get(toogle_bookmark))
+        .route("/bookmarks/{id}", put(toogle_bookmark))
+        .route("/f/bookmarks", put(fake))
         //
-        .route("/borrows/{id}", get(toogle_borrowing))
+        .route("/borrows/{id}", put(toogle_borrowing))
         //
         //TODO
         // .route("/validate/casnumber/{cas_number}", get(validate_cas_number))
