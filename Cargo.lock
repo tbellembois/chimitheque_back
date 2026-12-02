@@ -380,7 +380,6 @@ dependencies = [
  "chimitheque_defines",
  "chimitheque_traits",
  "chimitheque_types",
- "chimitheque_utils",
  "chrono",
  "csv",
  "env_logger",
