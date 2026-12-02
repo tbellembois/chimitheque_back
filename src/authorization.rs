@@ -508,6 +508,8 @@ pub(crate) fn refuse_unless_can_write_storages_in(
     person_id: u64,
     store_location_id: u64,
 ) -> Result<(), AppError> {
+    // The storages belong to the entity of their store location: an unknown
+    // store location has none.
     let entity_id = db(chimitheque_db::storelocation::store_location_entity_id(
         db_connection,
         store_location_id,
@@ -515,6 +517,8 @@ pub(crate) fn refuse_unless_can_write_storages_in(
     .ok_or_else(|| {
         AppError::InputValidation(format!("unknown store_location id {store_location_id}"))
     })?;
+    // `true`: writing, not only reading, the storages of this entity. An admin
+    // always can.
     if db(chimitheque_db::permission::person_can_access_storages(
         db_connection,
         person_id,
@@ -539,6 +543,7 @@ pub(crate) fn refuse_unless_manages_entity(
     person_id: u64,
     entity_id: u64,
 ) -> Result<(), AppError> {
+    // An admin manages every entity.
     if db(chimitheque_db::permission::person_manages_entity(
         db_connection,
         person_id,
@@ -565,6 +570,8 @@ pub(crate) fn refuse_unless_can_store_product(
     person_id: u64,
     product_id: u64,
 ) -> Result<(), AppError> {
+    // Any product that is not restricted can be stored; a restricted one only
+    // by a person who can read the restricted products.
     if db(chimitheque_db::product::product_is_restricted(
         db_connection,
         product_id,
@@ -587,6 +594,7 @@ pub(crate) fn refuse_unless_store_location_can_store(
     db_connection: &Connection,
     store_location_id: u64,
 ) -> Result<(), AppError> {
+    // An unknown store location can not store either.
     if db(chimitheque_db::storelocation::store_location_can_store(
         db_connection,
         store_location_id,
@@ -610,6 +618,9 @@ pub(crate) fn refuse_unless_can_write_product(
     person_id: u64,
     product: &Product,
 ) -> Result<(), AppError> {
+    // The product is restricted by this request, or is already restricted in
+    // the database: a request can not lift the restriction to get around the
+    // check. A new product has nothing stored yet.
     let restricted = product.product_restricted
         || match product.product_id {
             Some(product_id) => db(chimitheque_db::product::product_is_restricted(
@@ -618,6 +629,7 @@ pub(crate) fn refuse_unless_can_write_product(
             ))?,
             None => false,
         };
+    // Writing a product that is not restricted needs no extra permission here.
     if restricted
         && !db(
             chimitheque_db::permission::person_can_read_restricted_products(
