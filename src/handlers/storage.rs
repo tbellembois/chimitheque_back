@@ -30,6 +30,8 @@ pub async fn get_storages(
 ) -> Result<Json<(Vec<Storage>, usize)>, AppError> {
     info!("get_storages");
 
+    // 1. Check the request parameters: the filter is parsed by the
+    // `AxumRequestFilter` extractor, which refuses an invalid one.
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
@@ -39,6 +41,12 @@ pub async fn get_storages(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path,
+    // and only what the person can read is returned.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Get the storages.
     let mayerr_storages = chimitheque_db::storage::get_storages(
         &db_connection,
         request_filter,
@@ -64,6 +72,8 @@ pub async fn get_storages_old(
 ) -> Result<Json<Box<dyn erased_serde::Serialize>>, AppError> {
     info!("get_storages_old");
 
+    // 1. Check the request parameters: the filter is parsed by the
+    // `AxumRequestFilter` extractor, which refuses an invalid one.
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
@@ -73,6 +83,12 @@ pub async fn get_storages_old(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path,
+    // and only what the person can read is returned.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Get the storages.
     let mayerr_storages = chimitheque_db::storage::get_storages(
         &db_connection,
         request_filter.clone(),
@@ -123,41 +139,8 @@ pub async fn create_update_storage(
 ) -> Result<Json<Vec<u64>>, AppError> {
     info!("create_update_storage: {}", storage);
 
-    // Get the chimitheque_person_id.
-    let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
-
-    // Get the connection from the database.
-    let db_connection_pool = state.db_connection_pool.clone();
-    let mut db_connection = db_connection_pool.get().unwrap();
-
-    // Sanitize and validate the storage.
-    let mut storage = storage.clone();
-    if let Err(err) = storage.sanitize_and_validate() {
-        return Err(AppError::InputValidation(err.to_string()));
-    }
-
-    // Check the unit types against the database, not the request.
-    let unit_types = get_unit_types(&db_connection)?;
-    if let Err(err) = storage.validate_unit_types(|unit_id| unit_types.get(&unit_id).copied()) {
-        return Err(AppError::InputValidation(err.to_string()));
-    }
-
-    // Set storage person.
-    storage.person = Person {
-        person_id: Some(chimitheque_person_id),
-        ..Default::default()
-    };
-
-    // update? The id of the path.
-    storage.storage_id = saved_item_id(path_params.id, storage.storage_id)?;
-    if let Some(storage_id) = storage.storage_id {
-        // A history row, an earlier version of a storage, can not be changed.
-        refuse_if(
-            chimitheque_db::storage::storage_is_history(&db_connection, storage_id),
-            "a storage history row can not be changed",
-        )?;
-    }
-
+    // 1. Check the request parameters.
+    //
     // At least one storage, and one for an update.
     if query_params.nb_items == 0 {
         return Err(AppError::InputValidation(
@@ -170,11 +153,20 @@ pub async fn create_update_storage(
         ));
     }
 
-    refuse_missing_references(
-        &db_connection,
-        &chimitheque_db::storage::storage_references(&storage),
-    )?;
+    // update? The id of the path, `None` for a create.
+    let mut storage = storage.clone();
+    storage.storage_id = saved_item_id(path_params.id, storage.storage_id)?;
 
+    // Get the chimitheque_person_id.
+    let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
+
+    // Get the connection from the database.
+    let db_connection_pool = state.db_connection_pool.clone();
+    let mut db_connection = db_connection_pool.get().unwrap();
+
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_access_storage` for an update), the body is checked here.
+    //
     // The storage is written in the entity of its store location.
     if let Some(store_location_id) = storage.store_location.store_location_id {
         refuse_unless_can_write_storages_in(
@@ -182,10 +174,41 @@ pub async fn create_update_storage(
             chimitheque_person_id,
             store_location_id,
         )?;
+    }
 
-        // A new storage, or a storage moved, goes in a store location that can
-        // store: a store location that can not store any more keeps its
-        // storages.
+    // A restricted product is stored by the people who can read it.
+    if let Some(product_id) = storage.product.product_id {
+        refuse_unless_can_store_product(&db_connection, chimitheque_person_id, product_id)?;
+    }
+
+    // 3. Sanitize and validate the storage.
+    if let Err(err) = storage.sanitize_and_validate() {
+        return Err(AppError::InputValidation(err.to_string()));
+    }
+
+    // Check the unit types against the database, not the request.
+    let unit_types = get_unit_types(&db_connection)?;
+    if let Err(err) = storage.validate_unit_types(|unit_id| unit_types.get(&unit_id).copied()) {
+        return Err(AppError::InputValidation(err.to_string()));
+    }
+
+    // Its product, store location, supplier and units exist.
+    refuse_missing_references(
+        &db_connection,
+        &chimitheque_db::storage::storage_references(&storage),
+    )?;
+
+    // A history row, an earlier version of a storage, can not be changed.
+    if let Some(storage_id) = storage.storage_id {
+        refuse_if(
+            chimitheque_db::storage::storage_is_history(&db_connection, storage_id),
+            "a storage history row can not be changed",
+        )?;
+    }
+
+    // A new storage, or a storage moved, goes in a store location that can
+    // store: a store location that can not store any more keeps its storages.
+    if let Some(store_location_id) = storage.store_location.store_location_id {
         let stored_store_location_id = match storage.storage_id {
             Some(storage_id) => {
                 chimitheque_db::storage::storage_store_location_id(&db_connection, storage_id)
@@ -198,10 +221,11 @@ pub async fn create_update_storage(
         }
     }
 
-    // A restricted product is stored by the people who can read it.
-    if let Some(product_id) = storage.product.product_id {
-        refuse_unless_can_store_product(&db_connection, chimitheque_person_id, product_id)?;
-    }
+    // 4. Save the storages, by the person of the request.
+    storage.person = Person {
+        person_id: Some(chimitheque_person_id),
+        ..Default::default()
+    };
 
     let mayerr_storage_id = chimitheque_db::storage::create_update_storage(
         &mut db_connection,
@@ -222,10 +246,17 @@ pub async fn delete_storage(
 ) -> Result<(), AppError> {
     info!("delete_storage: {}", id);
 
+    // 1. Check the request parameters: the storage id of the path, checked to
+    // exist in 3.
+
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_access_storage`).
+
+    // 3. Validate: the storage exists.
     refuse_missing_references(
         &db_connection,
         &[Reference::new("storage", "storage", Some(id))],
@@ -237,6 +268,7 @@ pub async fn delete_storage(
         "a storage history row can not be changed",
     )?;
 
+    // 4. Delete the storage.
     match chimitheque_db::storage::delete_storage(&mut db_connection, id) {
         Ok(()) => Ok(()),
         Err(err) => Err(AppError::Database(err.to_string())),
@@ -250,6 +282,8 @@ pub async fn export_storages(
 ) -> Result<String, AppError> {
     info!("export_storages");
 
+    // 1. Check the request parameters: the filter is parsed by the
+    // `AxumRequestFilter` extractor, which refuses an invalid one.
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
@@ -259,6 +293,12 @@ pub async fn export_storages(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: an export only requires to be logged in,
+    // and only what the person can read is exported.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Export the storages.
     let mayerr_storages = chimitheque_db::storage::export_storages(
         &db_connection,
         request_filter,
@@ -277,10 +317,17 @@ pub async fn archive_storage(
 ) -> Result<(), AppError> {
     info!("archive_storage: {}", id);
 
+    // 1. Check the request parameters: the storage id of the path, checked to
+    // exist in 3.
+
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_access_storage`).
+
+    // 3. Validate: the storage exists.
     refuse_missing_references(
         &db_connection,
         &[Reference::new("storage", "storage", Some(id))],
@@ -292,6 +339,7 @@ pub async fn archive_storage(
         "a storage history row can not be changed",
     )?;
 
+    // 4. Archive the storage.
     match chimitheque_db::storage::archive_storage(&mut db_connection, id) {
         Ok(()) => Ok(()),
         Err(err) => Err(AppError::Database(err.to_string())),
@@ -304,10 +352,17 @@ pub async fn unarchive_storage(
 ) -> Result<(), AppError> {
     info!("unarchive_storage: {}", id);
 
+    // 1. Check the request parameters: the storage id of the path, checked to
+    // exist in 3.
+
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_access_storage`).
+
+    // 3. Validate: the storage exists.
     refuse_missing_references(
         &db_connection,
         &[Reference::new("storage", "storage", Some(id))],
@@ -319,6 +374,7 @@ pub async fn unarchive_storage(
         "a storage history row can not be changed",
     )?;
 
+    // 4. Unarchive the storage.
     match chimitheque_db::storage::unarchive_storage(&mut db_connection, id) {
         Ok(()) => Ok(()),
         Err(err) => Err(AppError::Database(err.to_string())),

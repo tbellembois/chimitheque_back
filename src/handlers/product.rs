@@ -26,6 +26,8 @@ pub async fn get_products(
 ) -> Result<Json<(Vec<Product>, usize)>, AppError> {
     info!("get_products");
 
+    // 1. Check the request parameters: the filter is parsed by the
+    // `AxumRequestFilter` extractor, which refuses an invalid one.
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
@@ -35,6 +37,12 @@ pub async fn get_products(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path,
+    // and only what the person can read is returned.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Get the products.
     let mayerr_products = chimitheque_db::product::get_products(
         &db_connection,
         request_filter.clone(),
@@ -75,6 +83,8 @@ pub async fn get_products_old(
 ) -> Result<Json<GetProductsOldResponse>, AppError> {
     info!("get_products_old");
 
+    // 1. Check the request parameters: the filter is parsed by the
+    // `AxumRequestFilter` extractor, which refuses an invalid one.
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
@@ -84,6 +94,12 @@ pub async fn get_products_old(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path,
+    // and only what the person can read is returned.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Get the products.
     let mayerr_products = chimitheque_db::product::get_products(
         &db_connection,
         request_filter,
@@ -113,6 +129,12 @@ pub async fn create_update_product(
 ) -> Result<Json<u64>, AppError> {
     info!("create_update_product: {}", product);
 
+    // 1. Check the request parameters.
+    //
+    // update? The id of the path, `None` for a create.
+    let mut product = product.clone();
+    product.product_id = saved_item_id(path_params.id, product.product_id)?;
+
     // Get the chimitheque_person_id.
     let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
@@ -120,8 +142,12 @@ pub async fn create_update_product(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
-    // Sanitize and validate the product.
-    let mut product = product.clone();
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_update_product` for an update), the body is checked here: a
+    // restricted product is written by the people who can read it.
+    refuse_unless_can_write_product(&db_connection, chimitheque_person_id, &product)?;
+
+    // 3. Sanitize and validate the product.
     if let Err(err) = product.sanitize_and_validate() {
         return Err(AppError::InputValidation(err.to_string()));
     }
@@ -132,20 +158,17 @@ pub async fn create_update_product(
         return Err(AppError::InputValidation(err.to_string()));
     }
 
-    // Set product person.
-    product.person = Person {
-        person_id: Some(chimitheque_person_id),
-        ..Default::default()
-    };
-
-    // update? The id of the path.
-    product.product_id = saved_item_id(path_params.id, product.product_id)?;
-
+    // The items it links to exist.
     refuse_missing_references(
         &db_connection,
         &chimitheque_db::product::product_references(&product),
     )?;
-    refuse_unless_can_write_product(&db_connection, chimitheque_person_id, &product)?;
+
+    // 4. Save the product, by the person of the request.
+    product.person = Person {
+        person_id: Some(chimitheque_person_id),
+        ..Default::default()
+    };
 
     let mayerr_product_id =
         chimitheque_db::product::create_update_product(&mut db_connection, product);
@@ -162,16 +185,23 @@ pub async fn delete_product(
 ) -> Result<(), AppError> {
     info!("delete_product: {}", id);
 
+    // 1. Check the request parameters: the product id of the path, checked to
+    // exist in 3.
+
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_delete_product`, which also refuses a product with storages).
+
+    // 3. Validate: the product exists.
     refuse_missing_references(
         &db_connection,
         &[Reference::new("product", "product", Some(id))],
     )?;
-    // Without storages: checked by the rules, see `can_delete_product`.
 
+    // 4. Delete the product.
     match chimitheque_db::product::delete_product(&mut db_connection, id) {
         Ok(()) => Ok(()),
         Err(err) => Err(AppError::Database(err.to_string())),
@@ -185,6 +215,8 @@ pub async fn export_products(
 ) -> Result<String, AppError> {
     info!("export_products");
 
+    // 1. Check the request parameters: the filter is parsed by the
+    // `AxumRequestFilter` extractor, which refuses an invalid one.
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
@@ -194,6 +226,12 @@ pub async fn export_products(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: an export only requires to be logged in,
+    // and only what the person can read is exported.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Export the products.
     let mayerr_products = chimitheque_db::product::export_products(
         &db_connection,
         request_filter,

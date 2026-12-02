@@ -25,6 +25,9 @@ pub async fn get_connected_user(
 ) -> Result<Json<Person>, AppError> {
     info!("get_connected_user");
 
+    // 1. Check the request parameters: none, the person is the one of the
+    // request headers.
+
     // Get the chimitheque_person_id.
     let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
@@ -34,6 +37,11 @@ pub async fn get_connected_user(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the person always reads themselves.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Get the person: none for an unknown id.
     let maybe_people = chimitheque_db::person::get_people(
         &db_connection,
         &RequestFilter {
@@ -43,7 +51,6 @@ pub async fn get_connected_user(
         chimitheque_person_id,
     );
 
-    // The person always reads themselves: no person for an unknown id.
     match maybe_people {
         Ok((people, _)) => people
             .into_iter()
@@ -61,6 +68,8 @@ pub async fn get_people(
 ) -> Result<Json<(Vec<Person>, usize)>, AppError> {
     info!("get_people");
 
+    // 1. Check the request parameters: the filter is parsed by the
+    // `AxumRequestFilter` extractor, which refuses an invalid one.
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
@@ -70,6 +79,12 @@ pub async fn get_people(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path,
+    // and only what the person can read is returned.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Get the people.
     let mayerr_people =
         chimitheque_db::person::get_people(&db_connection, &request_filter, chimitheque_person_id);
 
@@ -92,6 +107,8 @@ pub async fn get_people_old(
 ) -> Result<Json<Box<dyn erased_serde::Serialize>>, AppError> {
     info!("get_people_old");
 
+    // 1. Check the request parameters: the filter is parsed by the
+    // `AxumRequestFilter` extractor, which refuses an invalid one.
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
@@ -101,6 +118,12 @@ pub async fn get_people_old(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path,
+    // and only what the person can read is returned.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Get the people.
     let mayerr_people = chimitheque_db::person::get_people(
         &db_connection,
         &request_filter.clone(),
@@ -137,6 +160,12 @@ pub async fn create_update_person(
 ) -> Result<Json<u64>, AppError> {
     info!("create_update_person: {}", person);
 
+    // 1. Check the request parameters.
+    //
+    // update? The id of the path, `None` for a create.
+    let mut person = person.clone();
+    person.person_id = saved_item_id(path_params.id, person.person_id)?;
+
     // Get the chimitheque_person_id.
     let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
@@ -144,37 +173,9 @@ pub async fn create_update_person(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
-    // Sanitize and validate the person.
-    let mut person = person.clone();
-    if let Err(err) = person.sanitize_and_validate() {
-        return Err(AppError::InputValidation(err.to_string()));
-    }
-
-    // update? The id of the path.
-    person.person_id = saved_item_id(path_params.id, person.person_id)?;
-
-    // The memberships and the permissions are saved as given: an empty list
-    // removes them.
-    if person.entities.is_none() || person.permissions.is_none() {
-        return Err(AppError::InputValidation(
-            "entities and permissions are required".to_string(),
-        ));
-    }
-
-    refuse_if(
-        chimitheque_db::person::person_email_exists(
-            &db_connection,
-            &person.person_email,
-            person.person_id,
-        ),
-        "a person with this email already exists",
-    )?;
-    refuse_missing_references(
-        &db_connection,
-        &chimitheque_db::person::person_references(&person),
-    )?;
-
-    // Managers, permissions and memberships the requester may not change.
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_update_person` for an update), the body is checked here: the
+    // managers, permissions and memberships the requester may not change.
     let requester = get_requester(&db_connection, chimitheque_person_id)?;
     let stored = match person.person_id {
         Some(person_id) => StoredPerson {
@@ -198,6 +199,34 @@ pub async fn create_update_person(
     check_permissions_in_entities(&person).map_err(AppError::InputValidation)?;
     check_person_save(&requester, &stored, &person).map_err(AppError::InputValidation)?;
 
+    // 3. Sanitize and validate the person.
+    if let Err(err) = person.sanitize_and_validate() {
+        return Err(AppError::InputValidation(err.to_string()));
+    }
+
+    // The memberships and the permissions are saved as given: an empty list
+    // removes them.
+    if person.entities.is_none() || person.permissions.is_none() {
+        return Err(AppError::InputValidation(
+            "entities and permissions are required".to_string(),
+        ));
+    }
+
+    // The email is unique, and the entities exist.
+    refuse_if(
+        chimitheque_db::person::person_email_exists(
+            &db_connection,
+            &person.person_email,
+            person.person_id,
+        ),
+        "a person with this email already exists",
+    )?;
+    refuse_missing_references(
+        &db_connection,
+        &chimitheque_db::person::person_references(&person),
+    )?;
+
+    // 4. Save the person.
     let mayerr_person_id = chimitheque_db::person::create_update_person(&mut db_connection, person);
 
     match mayerr_person_id {
@@ -212,19 +241,24 @@ pub async fn delete_person(
 ) -> Result<(), AppError> {
     info!("delete_person: {}", id);
 
-    // Products and storages of a deleted person are given to the admin
-    // (person 1), who can not be deleted: the rules refuse to delete an admin,
-    // see `can_delete_person`.
+    // 1. Check the request parameters: the person id of the path, checked to
+    // exist in 3.
 
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_delete_person`, which also refuses to delete an admin).
+
+    // 3. Validate: the person exists.
     refuse_missing_references(
         &db_connection,
         &[Reference::new("person", "person", Some(id))],
     )?;
 
+    // 4. Delete the person: their products and storages are given to the
+    // admin (person 1), who can not be deleted.
     match chimitheque_db::person::delete_person(&mut db_connection, id) {
         Ok(()) => Ok(()),
         Err(err) => Err(AppError::Database(err.to_string())),

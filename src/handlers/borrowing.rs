@@ -31,11 +31,34 @@ pub async fn toogle_borrowing(
     Query(query_params): Query<ToogleBorrowingQueryParameters>,
     Path(path_params): Path<ToogleBorrowingPathParameters>,
 ) -> Result<(), AppError> {
+    // 1. Check the request parameters: the storage id of the path, the
+    // borrower id and the comment of the query; the ids are checked to exist
+    // in 3.
+
     // Get the chimitheque_person_id.
     let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
-    // Sanitize the borrowing: the comment is trimmed, and an empty comment
-    // is stored as NULL.
+    // Get the connection from the database.
+    let db_connection_pool = state.db_connection_pool.clone();
+    let mut db_connection = db_connection_pool.get().unwrap();
+
+    let db = |err: Box<dyn std::error::Error + Send + Sync>| AppError::Database(err.to_string());
+
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_access_storage`): the person reads the storage. A borrowed storage
+    // is returned by its lender, with its borrower.
+    let stored_borrowing =
+        chimitheque_db::borrowing::storage_borrowing(&db_connection, path_params.id).map_err(db)?;
+    if let Some((lender_id, borrower_id)) = stored_borrowing
+        && (lender_id != chimitheque_person_id || borrower_id != query_params.borrower_id)
+    {
+        return Err(AppError::InputValidation(
+            "the storage is already borrowed: its lender returns it, with its borrower".to_string(),
+        ));
+    }
+
+    // 3. Sanitize and validate the borrowing: the comment is trimmed, and an
+    // empty comment is stored as NULL.
     let mut borrowing = Borrowing {
         borrowing_comment: Some(query_params.borrowing_comment),
         person: chimitheque_person_id,
@@ -50,10 +73,7 @@ pub async fn toogle_borrowing(
         return Err(AppError::InputValidation(err.to_string()));
     }
 
-    // Get the connection from the database.
-    let db_connection_pool = state.db_connection_pool.clone();
-    let mut db_connection = db_connection_pool.get().unwrap();
-
+    // The storage and the borrower exist.
     refuse_missing_references(
         &db_connection,
         &[
@@ -62,47 +82,33 @@ pub async fn toogle_borrowing(
         ],
     )?;
 
-    let db = |err: Box<dyn std::error::Error + Send + Sync>| AppError::Database(err.to_string());
-    match chimitheque_db::borrowing::storage_borrowing(&db_connection, path_params.id)
+    // A storage is lent as it is now, not an earlier version, nor once
+    // archived, to a person of its entity.
+    if stored_borrowing.is_none() {
+        refuse_if(
+            chimitheque_db::storage::storage_is_history(&db_connection, path_params.id),
+            "a storage history row can not be borrowed",
+        )?;
+        refuse_if(
+            chimitheque_db::storage::storage_is_archived(&db_connection, path_params.id),
+            "an archived storage can not be borrowed",
+        )?;
+        let entity_id = chimitheque_db::storage::storage_entity_id(&db_connection, path_params.id)
+            .map_err(db)?;
+        if !chimitheque_db::permission::person_belongs_to_entity(
+            &db_connection,
+            query_params.borrower_id,
+            entity_id,
+        )
         .map_err(db)?
-    {
-        // A borrowed storage is returned by its lender, with its borrower.
-        Some((lender_id, borrower_id))
-            if lender_id == chimitheque_person_id && borrower_id == query_params.borrower_id => {}
-        Some(_) => {
+        {
             return Err(AppError::InputValidation(
-                "the storage is already borrowed: its lender returns it, with its borrower"
-                    .to_string(),
+                "the borrower is not a person of the entity of the storage".to_string(),
             ));
-        }
-        // A storage is lent as it is now, not an earlier version, nor once
-        // archived, to a person of its entity.
-        None => {
-            refuse_if(
-                chimitheque_db::storage::storage_is_history(&db_connection, path_params.id),
-                "a storage history row can not be borrowed",
-            )?;
-            refuse_if(
-                chimitheque_db::storage::storage_is_archived(&db_connection, path_params.id),
-                "an archived storage can not be borrowed",
-            )?;
-            let entity_id =
-                chimitheque_db::storage::storage_entity_id(&db_connection, path_params.id)
-                    .map_err(db)?;
-            if !chimitheque_db::permission::person_belongs_to_entity(
-                &db_connection,
-                query_params.borrower_id,
-                entity_id,
-            )
-            .map_err(db)?
-            {
-                return Err(AppError::InputValidation(
-                    "the borrower is not a person of the entity of the storage".to_string(),
-                ));
-            }
         }
     }
 
+    // 4. Lend the storage, or return it.
     match toggle_storage_borrowing(
         &mut db_connection,
         chimitheque_person_id,

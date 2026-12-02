@@ -3,6 +3,14 @@ use axum::Json;
 use chimitheque_types::versioninfo::VersionInfo;
 
 pub async fn get_version_info() -> Json<VersionInfo> {
+    // 1. Check the request parameters: none.
+
+    // 2. Check the permissions: none, the request only requires to be logged
+    // in.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Return the version of the backend.
     Json(VersionInfo {
         version: built_info::PKG_VERSION.to_owned(),
         build_time: built_info::BUILT_TIME_UTC.to_owned(),

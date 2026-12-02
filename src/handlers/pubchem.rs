@@ -3,7 +3,7 @@ use axum::{Json, extract::State};
 use chimitheque_db::pubchemproduct::{ImportPubchemProductError, resolve_pick_lists};
 use chimitheque_pubchem::pubchem::autocomplete;
 use chimitheque_pubchem::pubchem::get_product_by_name;
-use chimitheque_types::{person::Person, pubchemproduct::PubchemProduct};
+use chimitheque_types::{person::Person, product::Product, pubchemproduct::PubchemProduct};
 use http::{HeaderMap, HeaderValue};
 use serde::Deserialize;
 use tracing::info;
@@ -19,6 +19,15 @@ pub async fn pubchem_autocomplete(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<impl axum::response::IntoResponse, AppError> {
+    // 1. Check the request parameters: the name of the path.
+
+    // 2. Check the permissions: the authorize middleware checked the path: the
+    // person reads the products.
+
+    // 3. Sanitize and validate: nothing to save, the name is only searched in
+    // PubChem.
+
+    // 4. Get the PubChem names starting with the name.
     let rate_limiter = state.rate_limiter;
 
     match autocomplete(&rate_limiter, name.as_str()) {
@@ -55,6 +64,15 @@ pub async fn pubchem_getproductbyname(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<impl axum::response::IntoResponse, AppError> {
+    // 1. Check the request parameters: the name of the path.
+
+    // 2. Check the permissions: the authorize middleware checked the path: the
+    // person reads the products.
+
+    // 3. Sanitize and validate: nothing to save, the name is only searched in
+    // PubChem.
+
+    // 4. Get the PubChem product of the name.
     let rate_limiter = state.rate_limiter;
 
     match get_product_by_name(&rate_limiter, name.as_str()) {
@@ -88,6 +106,11 @@ pub async fn pubchem_create_update_product(
 ) -> Result<Json<u64>, AppError> {
     info!("pubchem_create_update_product");
 
+    // 1. Check the request parameters.
+    //
+    // update? The id of the path, `None` for a create.
+    let product_id = (path_params.id > 0).then_some(path_params.id);
+
     // Get the chimitheque_person_id.
     let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
@@ -95,11 +118,36 @@ pub async fn pubchem_create_update_product(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_update_product` for an update). The imported data replaces the
+    // product, which stays restricted: the PubChem data does not say it. A
+    // new product is not restricted.
+    let product_restricted = match product_id {
+        Some(product_id) => {
+            chimitheque_db::product::product_is_restricted(&db_connection, product_id)
+                .map_err(|err| AppError::Database(err.to_string()))?
+        }
+        None => false,
+    };
+    refuse_unless_can_write_product(
+        &db_connection,
+        chimitheque_person_id,
+        &Product {
+            product_id,
+            product_restricted,
+            ..Default::default()
+        },
+    )?;
+
+    // 3. Sanitize and validate the product.
+    //
     // Convert the PubChem product into a product and resolve its pick-list
     // fields (symbols, statements, signal word, unit) from the database.
     let mut product = pubchem_product
         .to_product()
         .map_err(|err| AppError::InputValidation(err.to_string()))?;
+    product.product_id = product_id;
+    product.product_restricted = product_restricted;
     if let Err(err) = resolve_pick_lists(&db_connection, &mut product) {
         return Err(if err.is::<ImportPubchemProductError>() {
             AppError::InputValidation(err.to_string())
@@ -108,22 +156,7 @@ pub async fn pubchem_create_update_product(
         });
     }
 
-    // Set product person.
-    product.person = Person {
-        person_id: Some(chimitheque_person_id),
-        ..Default::default()
-    };
-
-    // update? The imported data replaces the product, which stays restricted:
-    // the PubChem data does not say it.
-    if path_params.id > 0 {
-        product.product_id = Some(path_params.id);
-        product.product_restricted =
-            chimitheque_db::product::product_is_restricted(&db_connection, path_params.id)
-                .map_err(|err| AppError::Database(err.to_string()))?;
-    }
-
-    // Then validate and save it like any other product.
+    // Then validate it like any other product.
     if let Err(err) = product.sanitize_and_validate() {
         return Err(AppError::InputValidation(err.to_string()));
     }
@@ -131,12 +164,16 @@ pub async fn pubchem_create_update_product(
     if let Err(err) = product.validate_unit_types(|unit_id| unit_types.get(&unit_id).copied()) {
         return Err(AppError::InputValidation(err.to_string()));
     }
-
     refuse_missing_references(
         &db_connection,
         &chimitheque_db::product::product_references(&product),
     )?;
-    refuse_unless_can_write_product(&db_connection, chimitheque_person_id, &product)?;
+
+    // 4. Save the product, by the person of the request.
+    product.person = Person {
+        person_id: Some(chimitheque_person_id),
+        ..Default::default()
+    };
 
     let mayerr_product_id =
         chimitheque_db::product::create_update_product(&mut db_connection, product);

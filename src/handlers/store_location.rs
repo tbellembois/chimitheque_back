@@ -25,6 +25,8 @@ pub async fn get_store_locations(
 ) -> Result<Json<(Vec<StoreLocation>, usize)>, AppError> {
     info!("get_store_locations");
 
+    // 1. Check the request parameters: the filter is parsed by the
+    // `AxumRequestFilter` extractor, which refuses an invalid one.
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
@@ -34,6 +36,12 @@ pub async fn get_store_locations(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path,
+    // and only what the person can read is returned.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Get the store locations.
     let mayerr_store_locations = chimitheque_db::storelocation::get_store_locations(
         &db_connection,
         &request_filter,
@@ -59,6 +67,8 @@ pub async fn get_store_locations_old(
 ) -> Result<Json<Box<dyn erased_serde::Serialize>>, AppError> {
     info!("get_store_locations_old");
 
+    // 1. Check the request parameters: the filter is parsed by the
+    // `AxumRequestFilter` extractor, which refuses an invalid one.
     let request_filter = axum_request_filter.0;
 
     // Get the chimitheque_person_id.
@@ -68,6 +78,12 @@ pub async fn get_store_locations_old(
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path,
+    // and only what the person can read is returned.
+
+    // 3. Sanitize and validate: nothing to save, the request only reads.
+
+    // 4. Get the store locations.
     let mayerr_store_locations = chimitheque_db::storelocation::get_store_locations(
         &db_connection,
         &request_filter.clone(),
@@ -106,6 +122,14 @@ pub async fn create_update_store_location(
 ) -> Result<Json<u64>, AppError> {
     info!("create_update_store_location: {}", store_location);
 
+    // 1. Check the request parameters.
+    //
+    // update? The id of the path, `None` for a create. Set before validating:
+    // a store location can not be its own parent.
+    let mut store_location = store_location.clone();
+    store_location.store_location_id =
+        saved_item_id(path_params.id, store_location.store_location_id)?;
+
     // Get the chimitheque_person_id.
     let chimitheque_person_id = get_chimitheque_person_id_from_headers(&headers)?;
 
@@ -113,21 +137,9 @@ pub async fn create_update_store_location(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
-    // update? Set before validating: a store location can not be its own parent.
-    let mut store_location = store_location.clone();
-    store_location.store_location_id =
-        saved_item_id(path_params.id, store_location.store_location_id)?;
-
-    // Sanitize and validate the store location.
-    if let Err(err) = store_location.sanitize_and_validate() {
-        return Err(AppError::InputValidation(err.to_string()));
-    }
-
-    refuse_missing_references(
-        &db_connection,
-        &chimitheque_db::storelocation::store_location_references(&store_location),
-    )?;
-
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_update_store_location` for an update), the body is checked here.
+    //
     // The store location is written in an entity the person manages.
     if let Some(entity_id) = store_location
         .entity
@@ -166,6 +178,17 @@ pub async fn create_update_store_location(
     )
     .map_err(AppError::InputValidation)?;
 
+    // 3. Sanitize and validate the store location.
+    if let Err(err) = store_location.sanitize_and_validate() {
+        return Err(AppError::InputValidation(err.to_string()));
+    }
+
+    // Its entity and parent exist.
+    refuse_missing_references(
+        &db_connection,
+        &chimitheque_db::storelocation::store_location_references(&store_location),
+    )?;
+
     // A store location can not be moved inside itself.
     if let Some(store_location_id) = store_location.store_location_id
         && let Some(parent_id) = store_location
@@ -183,6 +206,7 @@ pub async fn create_update_store_location(
         )?;
     }
 
+    // 4. Save the store location.
     let mayerr_store_location_id = chimitheque_db::storelocation::create_update_store_location(
         &mut db_connection,
         store_location,
@@ -200,17 +224,24 @@ pub async fn delete_store_location(
 ) -> Result<(), AppError> {
     info!("delete_store_location: {}", id);
 
+    // 1. Check the request parameters: the store location id of the path,
+    // checked to exist in 3.
+
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
     let db_connection = db_connection_pool.get().unwrap();
 
+    // 2. Check the permissions: the authorize middleware checked the path
+    // (`can_delete_store_location`, which also refuses a store location with
+    // storages or children).
+
+    // 3. Validate: the store location exists.
     refuse_missing_references(
         &db_connection,
         &[Reference::new("store_location", "store_location", Some(id))],
     )?;
-    // Without storages or children: checked by the rules, see
-    // `can_delete_store_location`.
 
+    // 4. Delete the store location.
     match chimitheque_db::storelocation::delete_store_location(&db_connection, id) {
         Ok(()) => Ok(()),
         Err(err) => Err(AppError::Database(err.to_string())),
