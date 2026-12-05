@@ -2,7 +2,7 @@
 
 First read and follow the global instructions in the [`AGENTS.md`](../chimitheque/AGENTS.md) file.
 
-This `rust` crate is the REST API backend of the [`Chimithèque`](https://github.com/chimitheque/gochimitheque) application.\
+This `rust` crate is the REST API backend of the [`Chimithèque`](https://github.com/chimitheque/chimitheque) application.
 
 ## Specific project instructions
 
