@@ -41,6 +41,19 @@ fn product_named(name_label: &str) -> Value {
 
 /// Sets the fields of the body, a field being a path such as
 /// `cas_number.cas_number_id` or `symbols.0.symbol_id`.
+/// The `ETOH-96` producer reference of the test fixture.
+fn producer_ref_etoh_96(state: &AppState) -> Value {
+    let producer_id = id_of(
+        state,
+        "SELECT producer_id FROM producer WHERE producer_label = 'Acros Organics'",
+    );
+    json!({
+        "producer_ref_id": 1,
+        "producer_ref_label": "ETOH-96",
+        "producer": {"producer_id": producer_id, "producer_label": "Acros Organics"},
+    })
+}
+
 fn with(mut body: Value, changes: Vec<(&str, Value)>) -> Value {
     for (path, value) in changes {
         let field = path
@@ -390,11 +403,12 @@ async fn test_create_product_content() {
     );
 
     // Written by the person of the request, whatever the person of the body,
-    // with a new name.
+    // with a new name. A biological product needs a producer reference.
     let body = with(
         product_named("GLYCEROL"),
         vec![
             ("product_type", json!("bio")),
+            ("producer_ref", producer_ref_etoh_96(&state)),
             ("product_specificity", json!("pure")),
             ("product_molecular_weight", json!(92.09)),
             ("unit_molecular_weight", unit(g_mol, "molecular_weight")),
