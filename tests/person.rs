@@ -630,10 +630,11 @@ async fn test_update_person_checks() {
             ),
             400,
         ),
-        // The managers are set on the entities, and have no permission.
+        // The managers are set on the entities, and have no permission on
+        // the products.
         ("managed entities", ADMIN, PRODUCT_EDITOR, managed, 400),
         (
-            "a manager with a permission",
+            "a manager with a permission on the products",
             ADMIN,
             CHEMISTRY_MANAGER,
             person("chemistry.manager@example.com", &[CHEMISTRY], &[W_PRODUCTS]),
@@ -695,6 +696,30 @@ async fn test_update_person_checks() {
             ),
             200,
         ),
+        // A manager, member of an entity they do not manage: the storages
+        // permissions there, not on their managed entity.
+        (
+            "a manager, on the storages of another entity",
+            ADMIN,
+            CHEMISTRY_MANAGER,
+            person(
+                "chemistry.manager@example.com",
+                &[CHEMISTRY, BIOLOGY],
+                &[R_STORAGES_BIOLOGY],
+            ),
+            200,
+        ),
+        (
+            "a manager, on the storages of their entity",
+            ADMIN,
+            CHEMISTRY_MANAGER,
+            person(
+                "chemistry.manager@example.com",
+                &[CHEMISTRY, BIOLOGY],
+                &[R_STORAGES_BIOLOGY, W_STORAGES_CHEMISTRY],
+            ),
+            400,
+        ),
     ] {
         println!("{case}");
         let request = format!("PUT /people/{updated_id}");
@@ -714,7 +739,11 @@ async fn test_update_person_checks() {
         grants(&state, CHEMISTRY_BIOLOGY_READER),
         owned(&[R_STORAGES_CHEMISTRY, R_STORAGES_BIOLOGY])
     );
-    assert_eq!(grants(&state, CHEMISTRY_MANAGER), []);
+    assert_eq!(
+        grants(&state, CHEMISTRY_MANAGER),
+        owned(&[R_STORAGES_BIOLOGY])
+    );
+    assert_eq!(memberships(&state, CHEMISTRY_MANAGER), [CHEMISTRY, BIOLOGY]);
     assert_eq!(memberships(&state, CHEMISTRY_USER), [0u64; 0]);
     assert_eq!(grants(&state, CHEMISTRY_USER), []);
     assert_eq!(

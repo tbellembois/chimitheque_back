@@ -262,7 +262,8 @@ async fn test_create_entity_content() {
     let (app, state) = test_app("test_create_entity_content");
 
     // With a description, and chemistry.user as manager: a member of the new
-    // entity, who loses their permissions, as any manager.
+    // entity, who keeps their storages permission on Chemistry, they do not
+    // manage.
     let mut body = entity("  Botany  ", Some(&[CHEMISTRY_USER]));
     body["entity_description"] = json!("Plants");
     let id = check(&app, ADMIN, "POST /entities", Some(body), 200).await;
@@ -272,7 +273,7 @@ async fn test_create_entity_content() {
     assert_eq!(stored.description.as_deref(), Some("Plants"));
     assert_eq!(managers(&state, botany), [CHEMISTRY_USER]);
     assert!(is_member(&state, CHEMISTRY_USER, botany));
-    assert_eq!(permissions(&state, CHEMISTRY_USER), 0);
+    assert_eq!(permissions(&state, CHEMISTRY_USER), 1);
     assert_entities(&app, CHEMISTRY_USER, "GET /entities", &[CHEMISTRY, botany]).await;
 }
 
@@ -360,11 +361,12 @@ async fn test_update_entity() {
     }
 
     // Physics renamed, with biology.user as a new manager: a member of
-    // Physics, who loses their permissions.
+    // Physics, who loses their products permission, and keeps their storages
+    // permission on Biology, they do not manage.
     assert_eq!(stored(&state, PHYSICS).unwrap().name, "Physics lab");
     assert_eq!(managers(&state, PHYSICS), [BIOLOGY_USER, PHYSICS_MANAGER]);
     assert!(is_member(&state, BIOLOGY_USER, PHYSICS));
-    assert_eq!(permissions(&state, BIOLOGY_USER), 0);
+    assert_eq!(permissions(&state, BIOLOGY_USER), 1);
 
     // Chemistry without manager: chemistry.manager stays a member.
     assert_eq!(managers(&state, CHEMISTRY), [0u64; 0]);

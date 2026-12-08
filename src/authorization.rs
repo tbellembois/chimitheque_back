@@ -401,8 +401,8 @@ pub(crate) fn check_permissions_in_entities(person: &Person) -> Result<(), Strin
 ///
 /// - Managers are set on the entities, by an admin: the saved person can not
 ///   change them.
-/// - Admins and managers have no permission: their rights come from their
-///   role.
+/// - Admins have no permission: their rights come from their role. Managers
+///   only have storages permissions, on the entities they do not manage.
 /// - A non-admin can only change the storages permissions of the entities they
 ///   manage, and the products permissions of the people of those entities.
 /// - A non-admin can only add people to, or remove them from, the entities they
@@ -432,9 +432,18 @@ pub(crate) fn check_person_save(
     let stored_grants = grants(&stored.permissions);
     let grants = grants(person.permissions.as_deref().unwrap_or_default());
 
-    if (stored.is_admin || !stored.managed_entity_ids.is_empty()) && !grants.is_empty() {
+    if stored.is_admin && !grants.is_empty() {
+        return Err("an admin has no permission: their rights come from their role".to_string());
+    }
+
+    // A manager has only storages permissions, on the entities they do not
+    // manage: their role gives them the products and their managed entities.
+    if grants.iter().any(|grant| match grant.2 {
+        Some(entity_id) => stored.managed_entity_ids.contains(&entity_id),
+        None => !stored.managed_entity_ids.is_empty(),
+    }) {
         return Err(
-            "an admin or a manager has no permission: their rights come from their role"
+            "a manager has no permission on the products, nor on the storages of the entities they manage: their role gives them"
                 .to_string(),
         );
     }
@@ -792,6 +801,44 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn test_managers_storages_of_other_entities() {
+        // A manager of entity 2, member of entity 3.
+        let stored = StoredPerson {
+            managed_entity_ids: vec![2],
+            member_entity_ids: vec![2, 3],
+            ..Default::default()
+        };
+
+        // The storages of entity 3, they do not manage.
+        for name in [Read, Write] {
+            assert!(
+                check_person_save(
+                    &admin(),
+                    &stored,
+                    &person(&[2, 3], vec![permission(name, Storages, Some(3))])
+                )
+                .is_ok()
+            );
+        }
+
+        // Not with the products.
+        assert!(
+            check_person_save(
+                &admin(),
+                &stored,
+                &person(
+                    &[2, 3],
+                    vec![
+                        permission(Write, Storages, Some(3)),
+                        permission(Write, Products, None)
+                    ]
+                )
+            )
+            .is_err()
+        );
     }
 
     #[test]
