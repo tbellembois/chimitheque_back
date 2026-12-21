@@ -50,7 +50,7 @@ rusqlite = { version = "0.38.0", default-features = false, features = ["load_ext
 serde = { version = "1", default-features = false, features = ["derive"] }
 serde_json = { version = "1.0.149", default-features = false }
 thiserror = { version = "2.0.17", default-features = false }
-tokio = { version = "1.10.0", default-features = false, features = ["fs", "io-util", "rt-multi-thread"] }
+tokio = { version = "1.10.0", default-features = false, features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "sync", "time"] }
 tower-http = { version = "0.6", default-features = false, features = ["cors","trace"] }
 tower-sessions = { version = "0.14", default-features = false, features = ["memory-store"] }
 tracing = { version = "0.1.44", default-features = false }

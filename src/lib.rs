@@ -89,9 +89,10 @@ use r2d2_sqlite::SqliteConnectionManager;
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags, config::DbConfig};
 use serde::Deserialize;
-use std::{env, num::NonZeroU32, sync::Arc};
+use std::{env, future::IntoFuture, num::NonZeroU32, sync::Arc};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{Mutex, oneshot};
 use tower_http::{
     cors::{Any, CorsLayer},
     trace::TraceLayer,
@@ -108,6 +109,14 @@ use tracing_subscriber::util::SubscriberInitExt;
 use ureq::config::Config;
 use url::Url;
 use uuid::Uuid;
+
+/// Time given to the running requests to finish when the server stops. With
+/// `CHECKPOINT_BUSY_TIMEOUT`, it must stay below the 10 seconds `docker stop`
+/// waits before killing the container.
+const SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Time given to the last WAL checkpoint to get its locks.
+const CHECKPOINT_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct AuthContext {
@@ -914,6 +923,34 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         ))
 }
 
+/// Installs the stop signals handlers, and returns a future that waits for one
+/// of them: SIGINT (Ctrl-C), or SIGTERM (`docker stop`). A signal received
+/// before the future is awaited is not lost.
+fn shutdown_signal() -> impl Future<Output = ()> {
+    let mut sigint = signal(SignalKind::interrupt()).expect("SIGINT handler");
+    let mut sigterm = signal(SignalKind::terminate()).expect("SIGTERM handler");
+
+    async move {
+        tokio::select! {
+            _ = sigint.recv() => info!("SIGINT received"),
+            _ = sigterm.recv() => info!("SIGTERM received"),
+        }
+    }
+}
+
+/// Merges the WAL into the database file and empties it. Returns false if
+/// another connection prevented it: the WAL is then merged at the next start.
+///
+/// # Errors
+///
+/// Returns an error if the checkpoint fails.
+fn checkpoint_wal(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    conn.busy_timeout(CHECKPOINT_BUSY_TIMEOUT)?;
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+
+    Ok(busy == 0)
+}
+
 pub async fn run(
     db_path: String,
     admins: String,
@@ -921,6 +958,10 @@ pub async fn run(
     keycloak_realm: String,
     keycloak_client_id: String,
 ) {
+    // Install the signal handlers first: a stop signal received during the
+    // initialization is handled as soon as the server runs.
+    let shutdown_signal = shutdown_signal();
+
     // Initialize tracing with OpenTelemetry.
     init_tracing_with_opentelemetry();
 
@@ -1043,9 +1084,32 @@ pub async fn run(
     info!("running server");
 
     let listener = TcpListener::bind("[::]:8083").await.unwrap();
-    axum::serve(listener, app.into_make_service())
-        .await
-        .unwrap();
+    let (stop_sender, stop_receiver) = oneshot::channel::<()>();
+    let server = axum::serve(listener, app.into_make_service())
+        .with_graceful_shutdown(async {
+            stop_receiver.await.ok();
+        })
+        .into_future();
+    tokio::pin!(server);
+
+    tokio::select! {
+        result = &mut server => result.unwrap(),
+        () = shutdown_signal => {
+            info!("stopping server");
+            stop_sender.send(()).ok();
+            if tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut server).await.is_err() {
+                warn!("some requests did not finish before the shutdown timeout");
+            }
+        }
+    }
+
+    // SQLite removes the WAL file when the last connection closes, at the end
+    // of this function.
+    match checkpoint_wal(&db_connection) {
+        Ok(true) => info!("WAL merged into the database"),
+        Ok(false) => warn!("WAL not merged: database busy"),
+        Err(err) => error!("WAL checkpoint error: {err}"),
+    }
 
     opentelemetry::global::shutdown_tracer_provider();
 }
@@ -1056,6 +1120,34 @@ mod tests {
     use crate::test_utils::{execute_batch, send, test_state};
     use axum::http::{Method, StatusCode};
     use serde_json::json;
+
+    #[test]
+    fn test_checkpoint_wal() {
+        let dir = env::temp_dir().join(format!("chimitheque_{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db_path = dir.join("test.sqlite");
+        let wal_size = || std::fs::metadata(dir.join("test.sqlite-wal")).unwrap().len();
+
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t (id INTEGER);")
+            .unwrap();
+        assert!(wal_size() > 0);
+
+        // A running read transaction prevents the merge.
+        let reader = Connection::open(&db_path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM t;")
+            .unwrap();
+        conn.execute_batch("INSERT INTO t VALUES (1);").unwrap();
+        assert!(!checkpoint_wal(&conn).unwrap());
+
+        reader.execute_batch("COMMIT;").unwrap();
+        assert!(checkpoint_wal(&conn).unwrap());
+        assert_eq!(wal_size(), 0);
+
+        drop((reader, conn));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[tokio::test]
     async fn test_authenticate_middleware() {
