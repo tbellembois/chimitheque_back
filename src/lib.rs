@@ -89,7 +89,13 @@ use r2d2_sqlite::SqliteConnectionManager;
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags, config::DbConfig};
 use serde::Deserialize;
-use std::{env, future::IntoFuture, num::NonZeroU32, sync::Arc};
+use std::{
+    env,
+    future::IntoFuture,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    num::NonZeroU32,
+    sync::Arc,
+};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Mutex, oneshot};
@@ -1083,7 +1089,14 @@ pub async fn run(
 
     info!("running server");
 
-    let listener = TcpListener::bind("[::]:8083").await.unwrap();
+    // Bind to the first available address: IPv6 (which also accepts IPv4 on most
+    // systems), or IPv4 only if IPv6 is disabled on the machine.
+    let addresses = [
+        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 8083)),
+        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 8083)),
+    ];
+    let listener = TcpListener::bind(&addresses[..]).await.unwrap();
+    info!("listening on {:?}", listener.local_addr());
     let (stop_sender, stop_receiver) = oneshot::channel::<()>();
     let server = axum::serve(listener, app.into_make_service())
         .with_graceful_shutdown(async {
