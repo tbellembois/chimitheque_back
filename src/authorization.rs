@@ -401,8 +401,9 @@ pub(crate) fn check_permissions_in_entities(person: &Person) -> Result<(), Strin
 ///
 /// - Managers are set on the entities, by an admin: the saved person can not
 ///   change them.
-/// - Admins have no permission: their rights come from their role. Managers
-///   only have storages permissions, on the entities they do not manage.
+/// - Admins have no entity and no permission: their rights come from their
+///   role. Managers only have storages permissions, on the entities they do
+///   not manage.
 /// - A non-admin can only change the storages permissions of the entities they
 ///   manage, and the products permissions of the people of those entities.
 /// - A non-admin can only add people to, or remove them from, the entities they
@@ -434,6 +435,10 @@ pub(crate) fn check_person_save(
 
     if stored.is_admin && !grants.is_empty() {
         return Err("an admin has no permission: their rights come from their role".to_string());
+    }
+
+    if stored.is_admin && !member_entity_ids(person).is_empty() {
+        return Err("an admin has no entity: their rights come from their role".to_string());
     }
 
     // A manager has only storages permissions, on the entities they do not

@@ -97,11 +97,12 @@ fn test_admins_and_managers_have_no_permission() {
     };
     let stored_admin = StoredPerson {
         is_admin: true,
-        ..stored(&[2], vec![])
+        ..Default::default()
     };
 
-    for stored in [stored_manager, stored_admin] {
-        assert!(check_person_save(&admin(), &stored, &person(&[2], vec![])).is_ok());
+    // An admin has no entity: see test_admins_have_no_entity.
+    for (stored, member_entity_ids) in [(stored_manager, &[2][..]), (stored_admin, &[][..])] {
+        assert!(check_person_save(&admin(), &stored, &person(member_entity_ids, vec![])).is_ok());
         assert!(
             check_person_save(
                 &admin(),
@@ -119,6 +120,20 @@ fn test_admins_and_managers_have_no_permission() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn test_admins_have_no_entity() {
+    let stored_admin = StoredPerson {
+        is_admin: true,
+        ..Default::default()
+    };
+
+    assert!(check_person_save(&admin(), &stored_admin, &person(&[], vec![])).is_ok());
+    assert!(check_person_save(&admin(), &stored_admin, &Person::default()).is_ok());
+    assert!(check_person_save(&admin(), &stored_admin, &person(&[2], vec![])).is_err());
+    // A regular person can be a member of an entity.
+    assert!(check_person_save(&admin(), &stored(&[], vec![]), &person(&[2], vec![])).is_ok());
 }
 
 #[test]
