@@ -55,7 +55,7 @@ tower-http = { version = "0.6", default-features = false, features = ["cors","tr
 tower-sessions = { version = "0.14", default-features = false, features = ["memory-store"] }
 tracing = { version = "0.1.44", default-features = false }
 tracing-opentelemetry = { version = "0.23", default-features = false }
-tracing-subscriber = { version = "0.3.22", default-features = false, features=["env-filter", "json", "fmt", "ansi"] }
+tracing-subscriber = { version = "0.3.22", default-features = false, features=["env-filter", "json", "fmt", "ansi", "tracing-log"] }
 ureq = { version = "3", default-features = false, features = ["json"] }
 url = { version = "2.5.7", default-features = false }
 uuid = { version = "1.19.0", default-features = false }

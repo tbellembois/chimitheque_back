@@ -563,7 +563,7 @@ fn init_tracing_with_opentelemetry() {
     let otel_layer = OpenTelemetryLayer::new(tracer);
 
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "chimitheque_back=info,tower_http=warn".into());
+        .unwrap_or_else(|_| "chimitheque_back=info,chimitheque_db=error,tower_http=warn".into());
 
     // Plain-text layer for console output
     let console_layer = tracing_subscriber::fmt::layer()
