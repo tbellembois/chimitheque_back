@@ -387,9 +387,9 @@ fn authorize_fixture() -> Connection {
                  INSERT INTO product (product_id, product_type, product_restricted, name, person)
                    VALUES (1, 'chem', 0, 1, 1), (2, 'chem', 0, 2, 1), (3, 'chem', 1, 3, 1), (4, 'chem', 1, 4, 1);
                  INSERT INTO storage (storage_id, storage_creation_date, storage_modification_date,
-                                      storage_entry_date, storage_quantity, person, product, store_location)
-                   VALUES (10, 1705276800, 1705276800, 1705276800, 1, 3, 1, 2),
-                          (11, 1705276800, 1705276800, 1705276800, 1, 10, 4, 2);",
+                                      storage_entry_date, person, product, store_location)
+                   VALUES (10, 1705276800, 1705276800, 1705276800, 3, 1, 2),
+                          (11, 1705276800, 1705276800, 1705276800, 10, 4, 2);",
             )
             .unwrap();
     db_connection

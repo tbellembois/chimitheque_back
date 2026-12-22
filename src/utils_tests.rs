@@ -13,12 +13,13 @@ fn test_get_unit_types_from_base_data() {
 
     let unit_types = get_unit_types(&db_connection).unwrap();
 
-    // All base units, by id: L, °C, mg/L and g/mol.
-    assert_eq!(unit_types.len(), 23);
+    // All base units, by id: L, °C, mg/L, g/mol and item.
+    assert_eq!(unit_types.len(), 24);
     assert_eq!(unit_types.get(&1), Some(&UnitType::Quantity));
     assert_eq!(unit_types.get(&14), Some(&UnitType::Temperature));
     assert_eq!(unit_types.get(&21), Some(&UnitType::Concentration));
     assert_eq!(unit_types.get(&24), Some(&UnitType::MolecularWeight));
+    assert_eq!(unit_types.get(&25), Some(&UnitType::Quantity));
 }
 
 #[test]
