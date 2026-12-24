@@ -164,12 +164,14 @@ fn test_sync_admins() {
     let mut db_connection = chimitheque_db::init::connect_test();
     create_tables(&mut db_connection).unwrap();
     populate_db_with_base_data(&mut db_connection).unwrap();
-    // alice writes the products, bob is an admin.
+    // alice, a member of the lab, writes the products; bob is an admin.
     db_connection
             .execute_batch(
                 "INSERT INTO person (person_id, person_email) VALUES
                    (2, 'alice@example.com'), (3, 'bob@example.com');
                  INSERT INTO admin (admin_person_id) VALUES (3);
+                 INSERT INTO entity (entity_id, entity_name) VALUES (1, 'lab');
+                 INSERT INTO personentities (personentities_person_id, personentities_entity_id) VALUES (2, 1);
                  INSERT INTO permission (person, permission_name, permission_item, permission_entity)
                    VALUES (2, 'w', 'products', NULL);",
             )
@@ -182,7 +184,7 @@ fn test_sync_admins() {
             .collect()
     };
 
-    // alice becomes an admin, and loses her permission; bob is not one
+    // alice becomes an admin, and loses her entity and permission; bob is not one
     // any more; carol, who never logged in, is skipped; the default admin
     // stays.
     for _ in 0..2 {
