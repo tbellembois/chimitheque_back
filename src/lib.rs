@@ -678,7 +678,7 @@ pub fn connection_init(conn: &mut Connection, wal: bool) -> Result<(), rusqlite:
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
 
     // The REGEXP of the schema, and regex_capture.
-    chimitheque_db::init::register_regex_functions(conn)?;
+    chimitheque_db::regex::register_regex_functions(conn)?;
 
     // Set journal mode to WAL and verify the change.
     if wal {
