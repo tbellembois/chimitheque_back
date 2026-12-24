@@ -354,9 +354,6 @@ fn test_action_and_path_id() {
 /// Products: 1 with storage 10 on the Shelf, 2 without storage, 3
 /// restricted, without storage, 4 restricted, with storage 11 on the Shelf.
 fn authorize_fixture() -> Connection {
-    unsafe {
-        std::env::set_var("SQLITE_EXTENSION_DIR", "src/extensions");
-    };
     let mut db_connection = chimitheque_db::init::connect_test();
     chimitheque_db::init::create_tables(&mut db_connection).unwrap();
     db_connection

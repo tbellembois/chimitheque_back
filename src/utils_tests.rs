@@ -4,9 +4,6 @@ use super::*;
 
 #[test]
 fn test_get_unit_types_from_base_data() {
-    unsafe {
-        std::env::set_var("SQLITE_EXTENSION_DIR", "src/extensions");
-    };
     let mut db_connection = chimitheque_db::init::connect_test();
     chimitheque_db::init::create_tables(&mut db_connection).unwrap();
     chimitheque_db::init::populate_db_with_base_data(&mut db_connection).unwrap();
@@ -56,9 +53,6 @@ fn test_refuse_if() {
 
 #[test]
 fn test_refuse_missing_references() {
-    unsafe {
-        std::env::set_var("SQLITE_EXTENSION_DIR", "src/extensions");
-    };
     let mut db_connection = chimitheque_db::init::connect_test();
     chimitheque_db::init::create_tables(&mut db_connection).unwrap();
     chimitheque_db::init::populate_db_with_base_data(&mut db_connection).unwrap();

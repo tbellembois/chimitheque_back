@@ -659,18 +659,14 @@ pub(crate) fn sync_admins(
     Ok(())
 }
 
-/// Sets up a new database connection: the regex extension, then the pragmas.
+/// Sets up a new database connection: the regex functions, then the pragmas.
 /// `wal` sets the WAL journal mode, which an in-memory database does not
 /// support.
 ///
 /// # Errors
 ///
-/// Returns an error if the extension can not be loaded or a pragma can not be
-/// set.
-///
-/// # Panics
-///
-/// Panics if the `SQLITE_EXTENSION_DIR` environment variable is missing.
+/// Returns an error if the regex functions can not be registered or a pragma
+/// can not be set.
 pub fn connection_init(conn: &mut Connection, wal: bool) -> Result<(), rusqlite::Error> {
     // Set busy_timeout FIRST so concurrent connection inits wait cleanly.
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
@@ -681,23 +677,8 @@ pub fn connection_init(conn: &mut Connection, wal: bool) -> Result<(), rusqlite:
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
 
-    // Load SQLite extensions directory.
-    let sql_extension_dir = env::var("SQLITE_EXTENSION_DIR")
-        .expect("Missing SQLITE_EXTENSION_DIR environment variable.");
-
-    // Enable extension loading.
-    unsafe { conn.load_extension_enable() }?;
-
-    // Load the regex extension.
-    unsafe {
-        conn.load_extension(
-            format!("{}/{}", sql_extension_dir, "regex0.so"),
-            None::<&str>,
-        )
-    }?;
-
-    // Disable again for safety.
-    conn.load_extension_disable()?;
+    // The REGEXP of the schema, and regex_capture.
+    chimitheque_db::init::register_regex_functions(conn)?;
 
     // Set journal mode to WAL and verify the change.
     if wal {

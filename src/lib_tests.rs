@@ -118,20 +118,12 @@ async fn test_authenticate_middleware() {
     );
 }
 
-fn set_extension_dir() {
-    unsafe {
-        std::env::set_var("SQLITE_EXTENSION_DIR", "src/extensions");
-    };
-}
-
 #[test]
 fn test_connection_init() {
-    set_extension_dir();
-
     let mut db_connection = Connection::open_in_memory().unwrap();
     connection_init(&mut db_connection, false).unwrap();
 
-    // The foreign keys and the regex extension.
+    // The foreign keys and the regex functions.
     let foreign_keys: i64 = db_connection
         .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
         .unwrap();
@@ -160,7 +152,6 @@ fn test_connection_init() {
 
 #[test]
 fn test_sync_admins() {
-    set_extension_dir();
     let mut db_connection = chimitheque_db::init::connect_test();
     create_tables(&mut db_connection).unwrap();
     populate_db_with_base_data(&mut db_connection).unwrap();

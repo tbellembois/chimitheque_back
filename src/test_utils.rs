@@ -29,10 +29,6 @@ use crate::{appstate::AppState, connection_init};
 /// at the same time, e.g. the test name: the pool connections share the
 /// database by its name.
 pub(crate) fn test_state(name: &str) -> AppState {
-    unsafe {
-        std::env::set_var("SQLITE_EXTENSION_DIR", "src/extensions");
-    };
-
     // The database lives as long as one connection is open: the pool keeps
     // them open.
     let manager = SqliteConnectionManager::file(format!("file:{name}?mode=memory&cache=shared"))
