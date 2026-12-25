@@ -82,8 +82,9 @@ use governor::{Quota, RateLimiter};
 use http::HeaderValue;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use once_cell::sync::OnceCell;
-use opentelemetry::KeyValue;
-use opentelemetry_sdk::{Resource, trace as sdktrace};
+use opentelemetry::{KeyValue, global, trace::TracerProvider as _};
+use opentelemetry_otlp::SpanExporter;
+use opentelemetry_sdk::{Resource, trace::SdkTracerProvider};
 use r2d2::{self};
 use r2d2_sqlite::SqliteConnectionManager;
 use regex::Regex;
@@ -559,20 +560,27 @@ async fn _debug_middleware(
     response
 }
 
-fn init_tracing_with_opentelemetry() {
-    let exporter = opentelemetry_otlp::new_exporter().tonic();
+/// Sets up the logs and the OpenTelemetry traces, exported over gRPC: called
+/// in the Tokio runtime, which the exporter uses. Returns the tracer provider,
+/// to shut down at the end, which exports the last spans.
+fn init_tracing_with_opentelemetry() -> SdkTracerProvider {
+    let exporter = SpanExporter::builder()
+        .with_tonic()
+        .build()
+        .expect("failed to init OpenTelemetry exporter");
 
-    let tracer = opentelemetry_otlp::new_pipeline()
-        .tracing()
-        .with_exporter(exporter)
-        .with_trace_config(sdktrace::config().with_resource(Resource::new(vec![
-            KeyValue::new("service.name", "chimitheque-back"),
-            KeyValue::new("service.version", env!("CARGO_PKG_VERSION")),
-        ])))
-        .install_batch(opentelemetry_sdk::runtime::Tokio)
-        .expect("failed to init OpenTelemetry tracer");
+    let tracer_provider = SdkTracerProvider::builder()
+        .with_batch_exporter(exporter)
+        .with_resource(
+            Resource::builder()
+                .with_service_name("chimitheque-back")
+                .with_attribute(KeyValue::new("service.version", env!("CARGO_PKG_VERSION")))
+                .build(),
+        )
+        .build();
+    global::set_tracer_provider(tracer_provider.clone());
 
-    let otel_layer = OpenTelemetryLayer::new(tracer);
+    let otel_layer = OpenTelemetryLayer::new(tracer_provider.tracer("chimitheque-back"));
 
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "chimitheque_back=info,chimitheque_db=error,tower_http=warn".into());
@@ -594,6 +602,8 @@ fn init_tracing_with_opentelemetry() {
         .with(json_layer)
         .with(otel_layer)
         .init();
+
+    tracer_provider
 }
 
 /// Makes the people of the `admins` list, and `admin@chimitheque.fr`, the
@@ -967,7 +977,7 @@ pub async fn run(
     let shutdown_signal = shutdown_signal();
 
     // Initialize tracing with OpenTelemetry.
-    init_tracing_with_opentelemetry();
+    let tracer_provider = init_tracing_with_opentelemetry();
 
     // Create DB pool.
     info!("creating DB pool for {db_path}");
@@ -1119,7 +1129,9 @@ pub async fn run(
         Err(err) => error!("WAL checkpoint error: {err}"),
     }
 
-    opentelemetry::global::shutdown_tracer_provider();
+    if let Err(err) = tracer_provider.shutdown() {
+        error!("OpenTelemetry shutdown error: {err}");
+    }
 }
 
 #[cfg(test)]

@@ -31,34 +31,34 @@ struct_excessive_bools = "allow"
 too_many_lines = "allow"
 
 [dependencies]
-axum = { version = "0.8.8", features = ["macros"]}
-axum-extra = { version = "0.12.3", features = ["query"] }
+axum = { version = "0.8.9", features = ["macros"]}
+axum-extra = { version = "0.12.7", features = ["query"] }
 dashmap = { version = "6.1.0", default-features = false }
-dotenvy = { version = "0.15", default-features = false }
-erased-serde = { version = "0.3.31", default-features = false, features = ["std"] }
+dotenvy = { version = "0.15.7", default-features = false }
+erased-serde = { version = "0.4.12", default-features = false, features = ["std"] }
 governor = { version = "0.10.4", default-features = false, features = ["quanta"] }
-http = { version = "1.4.0", default-features = false }
-jsonwebtoken = { version = "10.2.0", default-features = false, features = ["rust_crypto"]}
-once_cell = { version = "1.21.3", default-features = false }
-opentelemetry = { version = "0.22", default-features = false, features = ["trace"] }
-opentelemetry-otlp = { version = "0.15", default-features = false, features = ["grpc-tonic", "http-proto"] }
-opentelemetry_sdk = { version = "0.22", default-features = false, features = ["rt-tokio"] }
+http = { version = "1.6.0", default-features = false }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"]}
+once_cell = { version = "1.21.4", default-features = false }
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["grpc-tonic", "trace"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"] }
 r2d2 = { version = "0.8.10", default-features = false }
 r2d2_sqlite = { version = "0.32.0", default-features = false }
-regex = { version = "1.13.1", default-features = false }
+regex = { version = "1.13.2", default-features = false }
 rusqlite = { version = "0.38.0", default-features = false, features = ["bundled"] }
-serde = { version = "1", default-features = false, features = ["derive"] }
-serde_json = { version = "1.0.149", default-features = false }
-thiserror = { version = "2.0.17", default-features = false }
-tokio = { version = "1.10.0", default-features = false, features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "sync", "time"] }
-tower-http = { version = "0.6", default-features = false, features = ["cors","trace"] }
-tower-sessions = { version = "0.14", default-features = false, features = ["memory-store"] }
-tracing = { version = "0.1.44", default-features = false }
-tracing-opentelemetry = { version = "0.23", default-features = false }
-tracing-subscriber = { version = "0.3.22", default-features = false, features=["env-filter", "json", "fmt", "ansi", "tracing-log"] }
-ureq = { version = "3", default-features = false, features = ["json"] }
-url = { version = "2.5.7", default-features = false }
-uuid = { version = "1.19.0", default-features = false }
+serde = { version = "1.0.230", default-features = false, features = ["derive"] }
+serde_json = { version = "1.0.157", default-features = false }
+thiserror = { version = "2.0.24", default-features = false }
+tokio = { version = "1.55.0", default-features = false, features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["cors","trace"] }
+tower-sessions = { version = "0.15.0", default-features = false, features = ["memory-store"] }
+tracing = { version = "0.1.45", default-features = false }
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
+tracing-subscriber = { version = "0.3.24", default-features = false, features=["env-filter", "json", "fmt", "ansi", "tracing-log"] }
+ureq = { version = "3.6.0", default-features = false, features = ["json"] }
+url = { version = "2.5.9", default-features = false }
+uuid = { version = "1.30.0", default-features = false }
 
 chimitheque_types = { git = "https://github.com/tbellembois/chimitheque_types.git", branch = "main" }
 chimitheque_traits = { git = "https://github.com/tbellembois/chimitheque_traits.git", branch = "main" }
@@ -87,8 +87,8 @@ chimitheque_defines = { path = "../chimitheque_defines" }
 
 [dev-dependencies]
 chimitheque_db = { git = "https://github.com/tbellembois/chimitheque_db.git", branch = "main", features = ["test-utils"] }
-tokio = { version = "1.10.0", default-features = false, features = ["macros", "rt"] }
-tower = { version = "0.5", default-features = false, features = ["util"] }
+tokio = { version = "1.55.0", default-features = false, features = ["macros", "rt"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
 
 [build-dependencies]
-built = { version = "0.7", features = ["chrono", "git2"] }
+built = { version = "0.9.0", features = ["jiff", "git2"] }
