@@ -75,7 +75,6 @@ use axum::{
 use chimitheque_db::{
     init::{create_tables, populate_db_with_base_data},
     person::{get_admins, set_person_admin, unset_person_admin},
-    sanitize::sanitize,
 };
 use chimitheque_types::{permission::ProtectedItem, person::Person, requestfilter::RequestFilter};
 use dashmap::DashMap;
@@ -996,9 +995,6 @@ pub async fn run(
     // Initialize database.
     create_tables(&mut db_connection).unwrap();
     populate_db_with_base_data(&mut db_connection).unwrap();
-    if let Err(err) = sanitize(&mut db_connection, true) {
-        error!("skipping sanitize error: {}", err);
-    }
 
     // Set the admins from the command line.
     sync_admins(&mut db_connection, &admins).unwrap();
