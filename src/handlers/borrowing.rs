@@ -8,7 +8,10 @@ use serde::Deserialize;
 use crate::{
     appstate::AppState,
     errors::AppError,
-    utils::{get_chimitheque_person_id_from_headers, refuse_if, refuse_missing_references},
+    utils::{
+        begin_write, commit, get_chimitheque_person_id_from_headers, refuse_if,
+        refuse_missing_references,
+    },
 };
 
 #[derive(Deserialize)]
@@ -42,13 +45,17 @@ pub async fn toogle_borrowing(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // The checks and the write run in one transaction.
+    let db_transaction = begin_write(&mut db_connection)?;
+
     let db = |err: Box<dyn std::error::Error + Send + Sync>| AppError::Database(err.to_string());
 
     // 2. Check the permissions: the authorize middleware checked the path
     // (`can_access_storage`): the person reads the storage. A borrowed storage
     // is returned by its lender, with its borrower.
     let stored_borrowing =
-        chimitheque_db::borrowing::storage_borrowing(&db_connection, path_params.id).map_err(db)?;
+        chimitheque_db::borrowing::storage_borrowing(&db_transaction, path_params.id)
+            .map_err(db)?;
     if let Some((lender_id, borrower_id)) = stored_borrowing
         && (lender_id != chimitheque_person_id || borrower_id != query_params.borrower_id)
     {
@@ -75,7 +82,7 @@ pub async fn toogle_borrowing(
 
     // The storage and the borrower exist.
     refuse_missing_references(
-        &db_connection,
+        &db_transaction,
         &[
             Reference::new("storage", "storage", Some(path_params.id)),
             Reference::new("borrower", "person", Some(query_params.borrower_id)),
@@ -86,17 +93,17 @@ pub async fn toogle_borrowing(
     // archived, to a person of its entity.
     if stored_borrowing.is_none() {
         refuse_if(
-            chimitheque_db::storage::storage_is_history(&db_connection, path_params.id),
+            chimitheque_db::storage::storage_is_history(&db_transaction, path_params.id),
             "a storage history row can not be borrowed",
         )?;
         refuse_if(
-            chimitheque_db::storage::storage_is_archived(&db_connection, path_params.id),
+            chimitheque_db::storage::storage_is_archived(&db_transaction, path_params.id),
             "an archived storage can not be borrowed",
         )?;
-        let entity_id = chimitheque_db::storage::storage_entity_id(&db_connection, path_params.id)
+        let entity_id = chimitheque_db::storage::storage_entity_id(&db_transaction, path_params.id)
             .map_err(db)?;
         if !chimitheque_db::permission::person_belongs_to_entity(
-            &db_connection,
+            &db_transaction,
             query_params.borrower_id,
             entity_id,
         )
@@ -109,14 +116,12 @@ pub async fn toogle_borrowing(
     }
 
     // 4. Lend the storage, or return it.
-    match toggle_storage_borrowing(
-        &mut db_connection,
+    let written = toggle_storage_borrowing(
+        &db_transaction,
         chimitheque_person_id,
         path_params.id,
         query_params.borrower_id,
         borrowing.borrowing_comment,
-    ) {
-        Ok(()) => Ok(()),
-        Err(err) => Err(AppError::Database(err.to_string())),
-    }
+    );
+    commit(db_transaction, written)
 }

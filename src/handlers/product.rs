@@ -10,12 +10,12 @@ use tracing::info;
 
 use crate::{
     AppState,
-    authorization::refuse_unless_can_write_product,
+    authorization::{product_is_deletable, refuse_unless_can_write_product},
     axumrequestfilter::AxumRequestFilter,
     errors::AppError,
     utils::{
-        get_chimitheque_person_id_from_headers, get_unit_types, refuse_missing_references,
-        saved_item_id,
+        begin_write, commit, get_chimitheque_person_id_from_headers, get_unit_types,
+        refuse_missing_references, saved_item_id,
     },
 };
 
@@ -142,10 +142,13 @@ pub async fn create_update_product(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // The checks and the write run in one transaction.
+    let db_transaction = begin_write(&mut db_connection)?;
+
     // 2. Check the permissions: the authorize middleware checked the path
     // (`can_update_product` for an update), the body is checked here: a
     // restricted product is written by the people who can read it.
-    refuse_unless_can_write_product(&db_connection, chimitheque_person_id, &product)?;
+    refuse_unless_can_write_product(&db_transaction, chimitheque_person_id, &product)?;
 
     // 3. Sanitize and validate the product.
     if let Err(err) = product.sanitize_and_validate() {
@@ -153,14 +156,14 @@ pub async fn create_update_product(
     }
 
     // Check the unit types against the database, not the request.
-    let unit_types = get_unit_types(&db_connection)?;
+    let unit_types = get_unit_types(&db_transaction)?;
     if let Err(err) = product.validate_unit_types(|unit_id| unit_types.get(&unit_id).copied()) {
         return Err(AppError::InputValidation(err.to_string()));
     }
 
     // The items it links to exist.
     refuse_missing_references(
-        &db_connection,
+        &db_transaction,
         &chimitheque_db::product::product_references(&product),
     )?;
 
@@ -171,12 +174,9 @@ pub async fn create_update_product(
     };
 
     let mayerr_product_id =
-        chimitheque_db::product::create_update_product(&mut db_connection, product);
+        chimitheque_db::product::create_update_product(&db_transaction, product);
 
-    match mayerr_product_id {
-        Ok(product_id) => Ok(Json(product_id)),
-        Err(err) => Err(AppError::Database(err.to_string())),
-    }
+    commit(db_transaction, mayerr_product_id).map(Json)
 }
 
 pub async fn delete_product(
@@ -192,20 +192,29 @@ pub async fn delete_product(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // The checks and the write run in one transaction.
+    let db_transaction = begin_write(&mut db_connection)?;
+
     // 2. Check the permissions: the authorize middleware checked the path
     // (`can_delete_product`, which also refuses a product with storages).
 
     // 3. Validate: the product exists.
     refuse_missing_references(
-        &db_connection,
+        &db_transaction,
         &[Reference::new("product", "product", Some(id))],
     )?;
 
-    // 4. Delete the product.
-    match chimitheque_db::product::delete_product(&mut db_connection, id) {
-        Ok(()) => Ok(()),
-        Err(err) => Err(AppError::Database(err.to_string())),
+    // Checked again in the transaction: the authorize middleware checked it
+    // before, outside.
+    if !product_is_deletable(&db_transaction, id)? {
+        return Err(AppError::InputValidation(
+            "a product with storages can not be deleted".to_string(),
+        ));
     }
+
+    // 4. Delete the product.
+    let written = chimitheque_db::product::delete_product(&db_transaction, id);
+    commit(db_transaction, written)
 }
 
 pub async fn export_products(

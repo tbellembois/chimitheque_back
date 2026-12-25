@@ -146,8 +146,16 @@ fn can_update_product(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
 /// A product with storages, archived and history ones included, can not be
 /// deleted.
 fn can_delete_product(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
-    Ok(can_update_product(ctx, id)?
-        && !db(chimitheque_db::product::product_has_storages(ctx.db, id))?)
+    Ok(can_update_product(ctx, id)? && product_is_deletable(ctx.db, id)?)
+}
+
+/// Whether the product can be deleted: it has no storage, archived and history
+/// ones included. Checked again by the handler, in its write transaction.
+pub(crate) fn product_is_deletable(db_connection: &Connection, id: u64) -> Result<bool, AppError> {
+    Ok(!db(chimitheque_db::product::product_has_storages(
+        db_connection,
+        id,
+    ))?)
 }
 
 /// The storage, in the entity of its store location. An unknown storage is in
@@ -190,13 +198,24 @@ fn can_update_store_location(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
 
 /// A store location with children or storages can not be deleted.
 fn can_delete_store_location(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
-    Ok(can_update_store_location(ctx, id)?
-        && !db(chimitheque_db::storelocation::store_location_has_children(
-            ctx.db, id,
-        ))?
-        && !db(chimitheque_db::storelocation::store_location_has_storages(
-            ctx.db, id,
-        ))?)
+    Ok(can_update_store_location(ctx, id)? && store_location_is_deletable(ctx.db, id)?)
+}
+
+/// Whether the store location can be deleted: it has no children and no
+/// storages. Checked again by the handler, in its write transaction.
+pub(crate) fn store_location_is_deletable(
+    db_connection: &Connection,
+    id: u64,
+) -> Result<bool, AppError> {
+    Ok(
+        !db(chimitheque_db::storelocation::store_location_has_children(
+            db_connection,
+            id,
+        ))? && !db(chimitheque_db::storelocation::store_location_has_storages(
+            db_connection,
+            id,
+        ))?,
+    )
 }
 
 /// Reading a person: by the people of their entities; a person with no entity
@@ -245,19 +264,35 @@ fn can_update_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
 
 /// Deleting a person: by an admin, not yourself, a manager or an admin.
 fn can_delete_person(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
-    Ok(id != ctx.person_id
-        && is_admin(ctx, ctx.person_id)?
-        && !is_manager(ctx, id)?
-        && !is_admin(ctx, id)?)
+    Ok(id != ctx.person_id && is_admin(ctx, ctx.person_id)? && person_is_deletable(ctx.db, id)?)
+}
+
+/// Whether the person can be deleted: they are not a manager, nor an admin.
+/// Checked again by the handler, in its write transaction.
+pub(crate) fn person_is_deletable(db_connection: &Connection, id: u64) -> Result<bool, AppError> {
+    Ok(db(chimitheque_db::person::managed_entity_ids(
+        db_connection,
+        id,
+    ))?
+    .is_empty()
+        && !db(chimitheque_db::person::is_person_admin(db_connection, id))?)
 }
 
 /// Deleting an entity: by an admin, without members or store locations.
 fn can_delete_entity(ctx: &Ctx, id: u64) -> Result<bool, AppError> {
-    Ok(is_admin(ctx, ctx.person_id)?
-        && !db(chimitheque_db::entity::entity_has_members(ctx.db, id))?
-        && !db(chimitheque_db::entity::entity_has_store_locations(
-            ctx.db, id,
-        ))?)
+    Ok(is_admin(ctx, ctx.person_id)? && entity_is_deletable(ctx.db, id)?)
+}
+
+/// Whether the entity can be deleted: it has no members and no store
+/// locations. Checked again by the handler, in its write transaction.
+pub(crate) fn entity_is_deletable(db_connection: &Connection, id: u64) -> Result<bool, AppError> {
+    Ok(!db(chimitheque_db::entity::entity_has_members(
+        db_connection,
+        id,
+    ))? && !db(chimitheque_db::entity::entity_has_store_locations(
+        db_connection,
+        id,
+    ))?)
 }
 
 /// The entities the person is a member of, or manages, or `None` for an

@@ -10,10 +10,12 @@ use tracing::info;
 
 use crate::{
     AppState,
+    authorization::entity_is_deletable,
     axumrequestfilter::AxumRequestFilter,
     errors::AppError,
     utils::{
-        get_chimitheque_person_id_from_headers, refuse_if, refuse_missing_references, saved_item_id,
+        begin_write, commit, get_chimitheque_person_id_from_headers, refuse_if,
+        refuse_missing_references, saved_item_id,
     },
 };
 
@@ -125,6 +127,9 @@ pub async fn create_update_entity(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // The checks and the write run in one transaction.
+    let db_transaction = begin_write(&mut db_connection)?;
+
     // 2. Check the permissions: the authorize middleware checked the path:
     // only an admin creates or updates an entity, and sets its managers.
 
@@ -143,14 +148,14 @@ pub async fn create_update_entity(
     // The name is unique, and the managers exist.
     refuse_if(
         chimitheque_db::entity::entity_name_exists(
-            &db_connection,
+            &db_transaction,
             &entity.entity_name,
             entity.entity_id,
         ),
         "an entity with this name already exists",
     )?;
     refuse_missing_references(
-        &db_connection,
+        &db_transaction,
         &chimitheque_db::entity::entity_references(&entity),
     )?;
 
@@ -162,18 +167,15 @@ pub async fn create_update_entity(
         .filter_map(|manager| manager.person_id)
     {
         refuse_if(
-            chimitheque_db::person::is_person_admin(&db_connection, person_id),
+            chimitheque_db::person::is_person_admin(&db_transaction, person_id),
             "an admin can not be the manager of an entity",
         )?;
     }
 
     // 4. Save the entity.
-    let mayerr_entity_id = chimitheque_db::entity::create_update_entity(&mut db_connection, entity);
+    let mayerr_entity_id = chimitheque_db::entity::create_update_entity(&db_transaction, entity);
 
-    match mayerr_entity_id {
-        Ok(entity_id) => Ok(Json(entity_id)),
-        Err(err) => Err(AppError::Database(err.to_string())),
-    }
+    commit(db_transaction, mayerr_entity_id).map(Json)
 }
 
 pub async fn delete_entity(
@@ -189,21 +191,30 @@ pub async fn delete_entity(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // The checks and the write run in one transaction.
+    let db_transaction = begin_write(&mut db_connection)?;
+
     // 2. Check the permissions: the authorize middleware checked the path
     // (`can_delete_entity`, which also refuses an entity with members or store
     // locations).
 
     // 3. Validate: the entity exists.
     refuse_missing_references(
-        &db_connection,
+        &db_transaction,
         &[Reference::new("entity", "entity", Some(id))],
     )?;
 
-    // 4. Delete the entity.
-    match chimitheque_db::entity::delete_entity(&mut db_connection, id) {
-        Ok(()) => Ok(()),
-        Err(err) => Err(AppError::Database(err.to_string())),
+    // Checked again in the transaction: the authorize middleware checked it
+    // before, outside.
+    if !entity_is_deletable(&db_transaction, id)? {
+        return Err(AppError::InputValidation(
+            "an entity with members or store locations can not be deleted".to_string(),
+        ));
     }
+
+    // 4. Delete the entity.
+    let written = chimitheque_db::entity::delete_entity(&db_transaction, id);
+    commit(db_transaction, written)
 }
 
 pub async fn get_entity_stock(

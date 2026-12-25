@@ -10,11 +10,12 @@ use tracing::info;
 
 use crate::{
     AppState,
-    authorization::refuse_unless_manages_entity,
+    authorization::{refuse_unless_manages_entity, store_location_is_deletable},
     axumrequestfilter::AxumRequestFilter,
     errors::AppError,
     utils::{
-        get_chimitheque_person_id_from_headers, refuse_if, refuse_missing_references, saved_item_id,
+        begin_write, commit, get_chimitheque_person_id_from_headers, refuse_if,
+        refuse_missing_references, saved_item_id,
     },
 };
 
@@ -137,6 +138,9 @@ pub async fn create_update_store_location(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // The checks and the write run in one transaction.
+    let db_transaction = begin_write(&mut db_connection)?;
+
     // 2. Check the permissions: the authorize middleware checked the path
     // (`can_update_store_location` for an update), the body is checked here.
     //
@@ -146,13 +150,13 @@ pub async fn create_update_store_location(
         .as_ref()
         .and_then(|entity| entity.entity_id)
     {
-        refuse_unless_manages_entity(&db_connection, chimitheque_person_id, entity_id)?;
+        refuse_unless_manages_entity(&db_transaction, chimitheque_person_id, entity_id)?;
     }
     // A store location stays in its entity, with a parent of the same entity:
     // an entity the person manages, checked above for a new store location and
     // by the rules for an update.
     let entity_id_of = |store_location_id| {
-        chimitheque_db::storelocation::store_location_entity_id(&db_connection, store_location_id)
+        chimitheque_db::storelocation::store_location_entity_id(&db_transaction, store_location_id)
             .map_err(|err| AppError::Database(err.to_string()))
     };
     let stored_entity_id = match store_location.store_location_id {
@@ -185,7 +189,7 @@ pub async fn create_update_store_location(
 
     // Its entity and parent exist.
     refuse_missing_references(
-        &db_connection,
+        &db_transaction,
         &chimitheque_db::storelocation::store_location_references(&store_location),
     )?;
 
@@ -198,7 +202,7 @@ pub async fn create_update_store_location(
     {
         refuse_if(
             chimitheque_db::storelocation::store_location_is_ancestor_of(
-                &db_connection,
+                &db_transaction,
                 store_location_id,
                 parent_id,
             ),
@@ -208,14 +212,11 @@ pub async fn create_update_store_location(
 
     // 4. Save the store location.
     let mayerr_store_location_id = chimitheque_db::storelocation::create_update_store_location(
-        &mut db_connection,
+        &db_transaction,
         store_location,
     );
 
-    match mayerr_store_location_id {
-        Ok(store_location_id) => Ok(Json(store_location_id)),
-        Err(err) => Err(AppError::Database(err.to_string())),
-    }
+    commit(db_transaction, mayerr_store_location_id).map(Json)
 }
 
 pub async fn delete_store_location(
@@ -229,7 +230,10 @@ pub async fn delete_store_location(
 
     // Get the connection from the database.
     let db_connection_pool = state.db_connection_pool.clone();
-    let db_connection = db_connection_pool.get().unwrap();
+    let mut db_connection = db_connection_pool.get().unwrap();
+
+    // The checks and the write run in one transaction.
+    let db_transaction = begin_write(&mut db_connection)?;
 
     // 2. Check the permissions: the authorize middleware checked the path
     // (`can_delete_store_location`, which also refuses a store location with
@@ -237,15 +241,21 @@ pub async fn delete_store_location(
 
     // 3. Validate: the store location exists.
     refuse_missing_references(
-        &db_connection,
+        &db_transaction,
         &[Reference::new("store_location", "store_location", Some(id))],
     )?;
 
-    // 4. Delete the store location.
-    match chimitheque_db::storelocation::delete_store_location(&db_connection, id) {
-        Ok(()) => Ok(()),
-        Err(err) => Err(AppError::Database(err.to_string())),
+    // Checked again in the transaction: the authorize middleware checked it
+    // before, outside.
+    if !store_location_is_deletable(&db_transaction, id)? {
+        return Err(AppError::InputValidation(
+            "a store location with children or storages can not be deleted".to_string(),
+        ));
     }
+
+    // 4. Delete the store location.
+    let written = chimitheque_db::storelocation::delete_store_location(&db_transaction, id);
+    commit(db_transaction, written)
 }
 
 /// Checks that a store location stays in its entity, and that its parent is in

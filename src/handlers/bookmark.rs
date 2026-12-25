@@ -6,7 +6,9 @@ use serde::Deserialize;
 use crate::{
     appstate::AppState,
     errors::AppError,
-    utils::{get_chimitheque_person_id_from_headers, refuse_missing_references},
+    utils::{
+        begin_write, commit, get_chimitheque_person_id_from_headers, refuse_missing_references,
+    },
 };
 
 #[derive(Deserialize)]
@@ -30,18 +32,19 @@ pub async fn toogle_bookmark(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // The checks and the write run in one transaction.
+    let db_transaction = begin_write(&mut db_connection)?;
+
     // 2. Check the permissions: the authorize middleware checked the path
     // (`can_bookmark_product`).
 
     // 3. Validate: the product exists.
     refuse_missing_references(
-        &db_connection,
+        &db_transaction,
         &[Reference::new("product", "product", Some(path_params.id))],
     )?;
 
     // 4. Bookmark the product, or remove its bookmark.
-    match toggle_product_bookmark(&mut db_connection, chimitheque_person_id, path_params.id) {
-        Ok(()) => Ok(()),
-        Err(err) => Err(AppError::Database(err.to_string())),
-    }
+    let written = toggle_product_bookmark(&db_transaction, chimitheque_person_id, path_params.id);
+    commit(db_transaction, written)
 }

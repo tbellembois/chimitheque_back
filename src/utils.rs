@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use chimitheque_db::reference::{Reference, find_missing_reference};
 use chimitheque_types::{requestfilter::RequestFilter, unittype::UnitType};
 use http::HeaderMap;
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use chimitheque_defines::CHIMITHEQUE_PERSON_ID_HEADER;
 
@@ -23,6 +23,30 @@ pub(crate) fn get_unit_types(
         .into_iter()
         .filter_map(|unit| unit.unit_id.map(|unit_id| (unit_id, unit.unit_type)))
         .collect())
+}
+
+/// Begins the transaction of a write request, before its checks: the checks
+/// and the write then see the same data. `IMMEDIATE` takes the write lock at
+/// once: `SQLite` has one writer, so no other write comes in between a check
+/// and the write it allows. The transaction is rolled back when dropped, on a
+/// refusal; see [`commit`].
+pub(crate) fn begin_write(db_connection: &mut Connection) -> Result<Transaction<'_>, AppError> {
+    db_connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| AppError::Database(err.to_string()))
+}
+
+/// Commits the transaction of [`begin_write`] when the write succeeded, and
+/// returns its result; it is rolled back otherwise.
+pub(crate) fn commit<T>(
+    db_transaction: Transaction,
+    written: Result<T, Box<dyn std::error::Error + Send + Sync>>,
+) -> Result<T, AppError> {
+    let value = written.map_err(|err| AppError::Database(err.to_string()))?;
+    db_transaction
+        .commit()
+        .map_err(|err| AppError::Database(err.to_string()))?;
+    Ok(value)
 }
 
 /// Returns the id of a saved item from the request path, `0` for a create

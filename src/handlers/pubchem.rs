@@ -12,7 +12,10 @@ use crate::{
     appstate::AppState,
     authorization::refuse_unless_can_write_product,
     errors::AppError,
-    utils::{get_chimitheque_person_id_from_headers, get_unit_types, refuse_missing_references},
+    utils::{
+        begin_write, commit, get_chimitheque_person_id_from_headers, get_unit_types,
+        refuse_missing_references,
+    },
 };
 
 pub async fn pubchem_autocomplete(
@@ -118,19 +121,22 @@ pub async fn pubchem_create_update_product(
     let db_connection_pool = state.db_connection_pool.clone();
     let mut db_connection = db_connection_pool.get().unwrap();
 
+    // The checks and the write run in one transaction.
+    let db_transaction = begin_write(&mut db_connection)?;
+
     // 2. Check the permissions: the authorize middleware checked the path
     // (`can_update_product` for an update). The imported data replaces the
     // product, which stays restricted: the PubChem data does not say it. A
     // new product is not restricted.
     let product_restricted = match product_id {
         Some(product_id) => {
-            chimitheque_db::product::product_is_restricted(&db_connection, product_id)
+            chimitheque_db::product::product_is_restricted(&db_transaction, product_id)
                 .map_err(|err| AppError::Database(err.to_string()))?
         }
         None => false,
     };
     refuse_unless_can_write_product(
-        &db_connection,
+        &db_transaction,
         chimitheque_person_id,
         &Product {
             product_id,
@@ -148,7 +154,7 @@ pub async fn pubchem_create_update_product(
         .map_err(|err| AppError::InputValidation(err.to_string()))?;
     product.product_id = product_id;
     product.product_restricted = product_restricted;
-    if let Err(err) = resolve_pick_lists(&db_connection, &mut product) {
+    if let Err(err) = resolve_pick_lists(&db_transaction, &mut product) {
         return Err(if err.is::<ImportPubchemProductError>() {
             AppError::InputValidation(err.to_string())
         } else {
@@ -160,12 +166,12 @@ pub async fn pubchem_create_update_product(
     if let Err(err) = product.sanitize_and_validate() {
         return Err(AppError::InputValidation(err.to_string()));
     }
-    let unit_types = get_unit_types(&db_connection)?;
+    let unit_types = get_unit_types(&db_transaction)?;
     if let Err(err) = product.validate_unit_types(|unit_id| unit_types.get(&unit_id).copied()) {
         return Err(AppError::InputValidation(err.to_string()));
     }
     refuse_missing_references(
-        &db_connection,
+        &db_transaction,
         &chimitheque_db::product::product_references(&product),
     )?;
 
@@ -176,10 +182,7 @@ pub async fn pubchem_create_update_product(
     };
 
     let mayerr_product_id =
-        chimitheque_db::product::create_update_product(&mut db_connection, product);
+        chimitheque_db::product::create_update_product(&db_transaction, product);
 
-    match mayerr_product_id {
-        Ok(product_id) => Ok(Json(product_id)),
-        Err(err) => Err(AppError::Database(err.to_string())),
-    }
+    commit(db_transaction, mayerr_product_id).map(Json)
 }

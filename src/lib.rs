@@ -58,7 +58,7 @@ use crate::{
         },
         version_info::get_version_info,
     },
-    utils::get_chimitheque_person_id_from_headers,
+    utils::{begin_write, commit, get_chimitheque_person_id_from_headers},
 };
 use chimitheque_defines::{
     CHIMITHEQUE_PERSON_EMAIL_HEADER, CHIMITHEQUE_PERSON_ID_HEADER, REQUEST_ID_HEADER,
@@ -311,34 +311,11 @@ async fn authenticate_middleware(
         return AppError::MissingEmailInClaims.into_response();
     }
 
-    // Get the person from the database.
-    let (people, _) = match chimitheque_db::person::get_people(
-        &db_connection,
-        &RequestFilter {
-            person_email: Some(auth.email.clone()),
-            ..Default::default()
-        },
-        1,
-    ) {
-        Ok(people) => people,
-        Err(err) => return AppError::Database(err.to_string()).into_response(),
-    };
-
-    // Creating new person if needed.
-    let person = if let Some(person) = people.first() {
-        person
-    } else {
-        let mut new_person = Person {
-            person_email: auth.email,
-            ..Default::default()
-        };
-        match chimitheque_db::person::create_update_person(&mut db_connection, new_person.clone()) {
-            Ok(person_id) => {
-                new_person.person_id = Some(person_id);
-                &new_person.clone()
-            }
-            Err(err) => return AppError::Database(err.to_string()).into_response(),
-        }
+    // Get the person from the database, or create them at their first
+    // request.
+    let person = match get_or_create_person(&mut db_connection, &auth.email) {
+        Ok(person) => person,
+        Err(err) => return err.into_response(),
     };
 
     // Get request UUID for OpenTelemetry - reuse incoming request ID if present
@@ -400,6 +377,41 @@ fn protected_item(first_segment: &str) -> Option<ProtectedItem> {
         .unwrap_or(first_segment)
         .parse()
         .ok()
+}
+
+/// Returns the person with the email, created if they are not a person yet.
+///
+/// The creation checks again in a write transaction: two first requests of the
+/// same person, at the same time, create them once.
+fn get_or_create_person(db_connection: &mut Connection, email: &str) -> Result<Person, AppError> {
+    let get_person = |db_connection: &Connection| {
+        chimitheque_db::person::get_people(
+            db_connection,
+            &RequestFilter {
+                person_email: Some(email.to_string()),
+                ..Default::default()
+            },
+            1,
+        )
+        .map(|(people, _)| people.into_iter().next())
+        .map_err(|err| AppError::Database(err.to_string()))
+    };
+
+    if let Some(person) = get_person(db_connection)? {
+        return Ok(person);
+    }
+
+    let db_transaction = begin_write(db_connection)?;
+    if let Some(person) = get_person(&db_transaction)? {
+        return Ok(person);
+    }
+    let mut new_person = Person {
+        person_email: email.to_string(),
+        ..Default::default()
+    };
+    let written = chimitheque_db::person::create_update_person(&db_transaction, new_person.clone());
+    new_person.person_id = Some(commit(db_transaction, written)?);
+    Ok(new_person)
 }
 
 // Authorize the connected user to perform the request action, with
@@ -600,13 +612,16 @@ pub(crate) fn sync_admins(
     db_connection: &mut Connection,
     admins: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // One transaction: the admins are all changed, or none.
+    let db_transaction = db_connection.transaction()?;
+
     let re = Regex::new(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")?;
     let mut command_line_admins: Vec<&str> = re.find_iter(admins).map(|m| m.as_str()).collect();
     command_line_admins.push("admin@chimitheque.fr");
 
     info!("command line admins: {:#?}", command_line_admins);
 
-    let current_admins = get_admins(db_connection)?;
+    let current_admins = get_admins(&db_transaction)?;
 
     info!(
         "current admins: {:#?}",
@@ -628,7 +643,7 @@ pub(crate) fn sync_admins(
 
         // Person 1 is an admin of the base data: they see all the people.
         let (people, _) = chimitheque_db::person::get_people(
-            db_connection,
+            &db_transaction,
             &RequestFilter {
                 person_email: Some((*command_line_admin).to_string()),
                 ..Default::default()
@@ -638,7 +653,7 @@ pub(crate) fn sync_admins(
 
         if let Some(person_id) = people.first().and_then(|person| person.person_id) {
             info!("adding new admin: {}", command_line_admin);
-            set_person_admin(db_connection, person_id)?;
+            set_person_admin(&db_transaction, person_id)?;
         } else {
             warn!(
                 "{} is not a person yet: they become an admin at the next start after their first login",
@@ -653,9 +668,11 @@ pub(crate) fn sync_admins(
             && !command_line_admins.contains(&current_admin.person_email.as_str())
         {
             info!("removing admin: {}", current_admin.person_email);
-            unset_person_admin(db_connection, person_id)?;
+            unset_person_admin(&db_transaction, person_id)?;
         }
     }
+
+    db_transaction.commit()?;
 
     Ok(())
 }
