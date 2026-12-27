@@ -16,7 +16,7 @@ where
         parts: &mut Parts,
         _state: &S,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> {
-        // Build full absolute URL string so RequestFilter::try_from works
+        // Build full absolute URL string so RequestFilter::from_str works
         // axum Parts.uri may not contain scheme/host, so we fake it
         let uri = parts.uri.clone();
         let path_and_query = uri
@@ -26,7 +26,7 @@ where
 
         let full_url = format!("{fake_base}{path_and_query}");
 
-        std::future::ready(match RequestFilter::try_from(full_url.as_str()) {
+        std::future::ready(match full_url.parse::<RequestFilter>() {
             Ok(filter) => Ok(AxumRequestFilter(filter)),
             Err(err) => {
                 // Respond with 400 + error message
