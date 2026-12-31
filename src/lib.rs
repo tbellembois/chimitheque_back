@@ -53,8 +53,7 @@ use crate::{
             get_store_locations_old,
         },
         validate::{
-            linear_to_empirical_formula, validate_cas_number_old, validate_ce_number_old,
-            validate_empirical_formula_old,
+            validate_cas_number_old, validate_ce_number_old, validate_empirical_formula_old,
         },
         version_info::get_version_info,
     },
@@ -925,10 +924,6 @@ pub fn api_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/validate/empiricalformula_old",
             get(validate_empirical_formula_old),
-        )
-        .route(
-            "/validate/lineartoempiricalformula/{linear_formula}",
-            get(linear_to_empirical_formula),
         )
         //
         .layer(middleware::from_fn_with_state(
